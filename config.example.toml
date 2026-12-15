@@ -1,0 +1,60 @@
+# Slider settings. Paths may start with ~ (your home folder).
+
+# Seconds each photo stays on screen while autoplay is on. Videos always play to the end.
+photo_duration = 5
+# Play files in random order, across all sources at once.
+shuffle = false
+# Start with autoplay on. Space turns it on and off.
+autoplay = true
+fullscreen = false
+# Don't show files that already sit in a move target inside a source scanned with subfolders.
+exclude_move_targets = true
+# Font for the menu and messages, e.g. "Helvetica Neue". Empty: mpv's default.
+font = ""
+
+# ── Sources: the folders the slideshow plays from ─────────────────────────
+# Add one [[source]] block per folder. subfolders = true also takes files from subfolders.
+
+[[source]]
+path = "~/Pictures"
+subfolders = false
+
+# [[source]]
+# path = "~/Downloads/Camera"
+# subfolders = true
+
+# ── Move menu: M opens it ─────────────────────────────────────────────────
+# An entry with `path` is a folder; an entry with `items` is a category.
+# Folders may sit at the top level, and categories may hold categories.
+# Each entry is chosen by its number (1–9, then 0) or by the letter in [brackets]:
+# "[F]orest" shows as "Forest" with F underlined. The letter may be anywhere: "Fi[e]lds".
+# Letters must differ within one level of the menu.
+#
+# [[move]]
+# name = "[L]andscapes"
+#
+#   [[move.items]]
+#   name = "Fi[e]lds"
+#   path = "~/Pictures/Landscapes/Fields"
+#
+#   [[move.items]]
+#   name = "[F]orest"
+#   path = "~/Pictures/Landscapes/Forest"
+#
+#   [[move.items]]
+#   name = "[M]ountains"
+#
+#     [[move.items.items]]
+#     name = "[A]lps"
+#     path = "~/Pictures/Landscapes/Mountains/Alps"
+#
+# [[move]]
+# name = "[P]eople"
+#
+#   [[move.items]]
+#   name = "[A]nna"
+#   path = "~/Pictures/People/Anna"
+#
+# [[move]]
+# name = "[T]rash"
+# path = "~/Pictures/Trash"
