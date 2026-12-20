@@ -20,6 +20,8 @@ pub enum Step {
     PrimaryKey(KeyCode),
     Move(f64, f64),
     Click(f64, f64),
+    /// A file or folder dropped onto the window.
+    Drop(PathBuf),
     Snap(String),
     Quit,
 }
@@ -100,6 +102,7 @@ fn parse(token: &str) -> Option<Step> {
         "move" => point().map(|(x, y)| Step::Move(x, y))?,
         "click" => point().map(|(x, y)| Step::Click(x, y))?,
         "snap" => Step::Snap(arg.to_string()),
+        "drop" => Step::Drop(PathBuf::from(arg)),
         "quit" => Step::Quit,
         _ => return None,
     })

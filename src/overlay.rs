@@ -1,6 +1,7 @@
 //! On-screen text drawn by mpv's OSD as ASS events, in window pixels.
 
 use crate::menu::{self, Layout, MenuNode, MoveMenu, RowState};
+use crate::sources::{self, Panel, PanelLayout, Row, Source};
 
 /// ASS colours are `&HBBGGRR&`.
 const WHITE: &str = "&HFFFFFF&";
@@ -103,6 +104,112 @@ pub fn menu(state: &MoveMenu, root: &[MenuNode], layout: &Layout) -> String {
     ev.join("\n")
 }
 
+/// The sources panel: folders with their [+]/[−] boxes and unfolded trees,
+/// and the shuffle switch at the bottom.
+pub fn sources_panel(
+    panel: &Panel,
+    list: &[Source],
+    layout: &PanelLayout,
+    shuffle: bool,
+) -> String {
+    let fs = layout.font_size;
+    let pad = fs * 0.7;
+    let mut ev = Vec::new();
+    let h = layout.header;
+    ev.push(rect(h, PANEL, 0x30));
+    ev.push(text(
+        h.x + pad,
+        h.y + h.h / 2.0,
+        fs * 0.8,
+        DIM,
+        &escape(sources::HEADER),
+    ));
+    let b = layout.body;
+    ev.push(rect(b, PANEL, 0x30));
+    if list.is_empty() {
+        ev.push(text(
+            b.x + pad,
+            b.y + pad / 2.0 + fs * 0.8,
+            fs,
+            DIM,
+            &escape(sources::EMPTY),
+        ));
+    }
+    for r in &layout.rows {
+        let mid = r.rect.y + r.rect.h / 2.0;
+        if r.index == panel.cursor {
+            ev.push(rect(r.rect, ACCENT, 0x00));
+        }
+        if r.row == Row::Shuffle {
+            // A thin line between the folders and the switch.
+            ev.push(rect(
+                menu::Rect {
+                    x: r.rect.x + pad,
+                    y: r.rect.y - pad / 2.0,
+                    w: r.rect.w - pad * 2.0,
+                    h: 1.0,
+                },
+                DIM,
+                0x60,
+            ));
+        }
+        match r.row {
+            Row::Source(i) => {
+                let s = &list[i];
+                if let Some(t) = r.toggle {
+                    ev.push(rect(t, OPEN, 0x00));
+                    let sign = if s.subfolders { "−" } else { "+" };
+                    ev.push(format!(
+                        "{{\\an5\\pos({:.0},{:.0})\\fs{:.0}\\bord0\\shad0\\1c{WHITE}\\1a&H00&}}{sign}",
+                        t.x + t.w / 2.0,
+                        t.y + t.h / 2.0,
+                        fs
+                    ));
+                }
+                let mut body = escape(&sources::display_path(&s.path));
+                if !s.path.is_dir() {
+                    body.push_str(&format!("{{\\1c{ERROR}}}   (not found)"));
+                }
+                ev.push(text(r.text_x, mid, fs, WHITE, &body));
+            }
+            Row::Sub { source, sub } => {
+                let (tree, cut) = panel.tree(&list[source]);
+                let mut body = escape(&tree[sub].name);
+                if cut && sub + 1 == tree.len() {
+                    body.push_str("   …");
+                }
+                ev.push(text(r.text_x, mid, fs * 0.9, DIM, &body));
+            }
+            Row::Shuffle => {
+                let state = if shuffle { "on" } else { "off" };
+                ev.push(text(
+                    r.text_x,
+                    mid,
+                    fs,
+                    WHITE,
+                    &format!("{{\\u1}}S{{\\u0}}huffle   {{\\1c{DIM}}}{state}"),
+                ));
+            }
+        }
+    }
+    let arrow_x = b.x + b.w - pad - fs * 0.6;
+    if layout.more_above {
+        ev.push(text(arrow_x, b.y + pad, fs * 0.8, DIM, "▲"));
+    }
+    if layout.more_below
+        && let Some(last) = layout.rows.iter().rev().nth(1)
+    {
+        ev.push(text(
+            arrow_x,
+            last.rect.y + last.rect.h - fs * 0.3,
+            fs * 0.8,
+            DIM,
+            "▼",
+        ));
+    }
+    ev.join("\n")
+}
+
 /// A short message in the top-right corner.
 pub fn toast(message: &str, is_error: bool, width: f64, font_size: f64) -> String {
     let pad = font_size * 0.7;
@@ -134,6 +241,24 @@ pub fn info(line: &str, height: f64, font_size: f64) -> String {
     let w = menu::text_width(line, fs) + pad * 2.0;
     let r = menu::Rect {
         x: font_size,
+        y: height - font_size - fs * 1.6,
+        w,
+        h: fs * 1.6,
+    };
+    [
+        rect(r, PANEL, 0x50),
+        text(r.x + pad, r.y + r.h / 2.0, fs, WHITE, &escape(line)),
+    ]
+    .join("\n")
+}
+
+/// The "N / M" counter in the bottom-right corner.
+pub fn counter(line: &str, width: f64, height: f64, font_size: f64) -> String {
+    let fs = font_size * 0.85;
+    let pad = fs * 0.7;
+    let w = menu::text_width(line, fs) + pad * 2.0;
+    let r = menu::Rect {
+        x: width - font_size - w,
         y: height - font_size - fs * 1.6,
         w,
         h: fs * 1.6,

@@ -63,6 +63,107 @@ pub fn scan(
     out[start..].sort();
 }
 
+/// The subfolders `scan` would enter: not hidden, not in `skip`, not links.
+fn child_dirs(dir: &Path, skip: &HashSet<PathBuf>) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| !is_hidden(&e.file_name()))
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .filter(|p| !skip.contains(p))
+        .collect();
+    dirs.sort();
+    dirs
+}
+
+pub fn has_subfolders(dir: &Path, skip: &HashSet<PathBuf>) -> bool {
+    !child_dirs(dir, skip).is_empty()
+}
+
+/// All subfolders of `dir` that `scan` enters, depth first and sorted, as
+/// (depth, name) with depth 0 for direct children. Stops after `limit`
+/// folders; the flag says the list was cut.
+pub fn subfolders(
+    dir: &Path,
+    skip: &HashSet<PathBuf>,
+    limit: usize,
+) -> (Vec<crate::sources::SubRow>, bool) {
+    let mut out = Vec::new();
+    let mut pending: Vec<(usize, PathBuf)> = child_dirs(dir, skip)
+        .into_iter()
+        .rev()
+        .map(|p| (0, p))
+        .collect();
+    while let Some((depth, path)) = pending.pop() {
+        if out.len() >= limit {
+            return (out, true);
+        }
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        out.push(crate::sources::SubRow { depth, name });
+        pending.extend(
+            child_dirs(&path, skip)
+                .into_iter()
+                .rev()
+                .map(|p| (depth + 1, p)),
+        );
+    }
+    (out, false)
+}
+
+/// Asks for folders with the system's folder dialog (run off the main
+/// thread: it blocks until the dialog closes). Cancel gives an empty list.
+pub fn pick_folders() -> io::Result<Vec<PathBuf>> {
+    #[cfg(target_os = "macos")]
+    let out = std::process::Command::new("osascript")
+        .args([
+            "-e",
+            "tell me to activate",
+            "-e",
+            "set picked to choose folder with prompt \"Add folders to the slideshow\" with multiple selections allowed",
+            "-e",
+            "set out to \"\"",
+            "-e",
+            "repeat with f in picked",
+            "-e",
+            "set out to out & POSIX path of f & linefeed",
+            "-e",
+            "end repeat",
+            "-e",
+            "return out",
+        ])
+        .output()?;
+    #[cfg(not(target_os = "macos"))]
+    let out = std::process::Command::new("zenity")
+        .args([
+            "--file-selection",
+            "--directory",
+            "--multiple",
+            "--separator=\n",
+            "--title=Add folders to the slideshow",
+        ])
+        .output()?;
+    // A cancelled dialog exits with an error and prints nothing on stdout.
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| PathBuf::from(l.trim_end_matches('/')))
+        .map(|p| {
+            if p.as_os_str().is_empty() {
+                PathBuf::from("/")
+            } else {
+                p
+            }
+        })
+        .collect())
+}
+
 /// One done move, kept so it can be undone.
 #[derive(Debug, Clone)]
 pub struct Moved {
@@ -197,6 +298,17 @@ mod tests {
             vec![d.join("a.mp4"), d.join("b.JPG"), d.join("sub/c.png")]
         );
         assert!(errors.is_empty());
+
+        // The tree the sources panel shows: the same folders scan enters.
+        std::fs::create_dir_all(d.join("sub/deep/er")).unwrap();
+        std::fs::create_dir_all(d.join("alpha")).unwrap();
+        assert!(has_subfolders(&d, &skip));
+        assert!(!has_subfolders(&d.join("alpha"), &skip));
+        let (tree, cut) = subfolders(&d, &skip, 100);
+        let flat: Vec<(usize, &str)> = tree.iter().map(|r| (r.depth, r.name.as_str())).collect();
+        assert_eq!(flat, vec![(0, "alpha"), (0, "sub"), (1, "deep"), (2, "er")]);
+        assert!(!cut);
+        assert!(subfolders(&d, &skip, 2).1);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

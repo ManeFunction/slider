@@ -1,5 +1,6 @@
 //! The window, the libmpv player inside it, and all input handling.
 
+use std::collections::HashSet;
 use std::error::Error;
 use std::ffi::{CString, c_void};
 use std::num::NonZeroU32;
@@ -19,7 +20,7 @@ use libmpv2::events::Event;
 use libmpv2::render::{OpenGLInitParams, RenderContext, RenderParam, RenderParamApiType};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
-use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
+use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::raw_window_handle::HasWindowHandle;
@@ -32,17 +33,27 @@ use crate::library::Library;
 use crate::menu::{Choice, Layout, MenuNode, MoveMenu};
 use crate::overlay;
 use crate::selftest::{Script, Step};
+use crate::sources::{self, Hit, Panel, PanelLayout, Row, Source};
 use crate::state::{self, State};
 
 /// Everything the app starts with, gathered by `main`.
 pub struct Settings {
     pub library: Library,
+    /// The folders that play, as edited in the sources panel.
+    pub sources: Vec<Source>,
+    /// False when the folders came from the command line: then they are not
+    /// saved, and `kept_sources` (the saved list) is written back as it was.
+    pub save_sources: bool,
+    pub kept_sources: Option<Vec<Source>>,
+    /// Folders left out of every scan (move targets).
+    pub skip: HashSet<PathBuf>,
     pub menu: Vec<MenuNode>,
     pub photo_duration: f64,
     pub shuffle: bool,
     pub autoplay: bool,
     pub fullscreen: bool,
     pub show_info: bool,
+    pub show_counter: bool,
     pub font: String,
     /// Where the session is saved.
     pub state_path: PathBuf,
@@ -50,22 +61,24 @@ pub struct Settings {
     pub resume: (Option<PathBuf>, Option<usize>),
     /// Problems found at startup, shown once the window is up.
     pub notices: Vec<String>,
-    /// Shown in the middle of the window when there is nothing to play.
-    pub empty_hint: String,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub enum UserEvent {
     /// mpv has events queued.
     Mpv,
     /// mpv has a new frame to draw.
     Redraw,
+    /// The folder dialog closed (with no folders when cancelled).
+    Picked(std::io::Result<Vec<PathBuf>>),
 }
 
 const OVERLAY_MENU: &str = "1";
 const OVERLAY_INFO: &str = "2";
 const OVERLAY_TOAST: &str = "3";
 const OVERLAY_MESSAGE: &str = "4";
+const OVERLAY_PANEL: &str = "5";
+const OVERLAY_COUNTER: &str = "6";
 
 const TOAST_TIME: Duration = Duration::from_millis(1800);
 const ERROR_TIME: Duration = Duration::from_secs(6);
@@ -93,9 +106,21 @@ pub struct App {
     moving: bool,
     menu: MoveMenu,
     layout: Option<Layout>,
+    panel_open: bool,
+    panel: Panel,
+    panel_layout: Option<PanelLayout>,
+    /// The sources changed: read them again before the next wait.
+    sources_dirty: bool,
+    /// Folders dropped onto the window, added before the next wait.
+    dropped: Vec<PathBuf>,
+    /// The folder dialog is open.
+    picking: bool,
+    /// Pixel scrolling (trackpads) left over from the last wheel event.
+    wheel: f64,
     undo: Vec<Moved>,
     toast: Option<Toast>,
     show_info: bool,
+    show_counter: bool,
     shuffled: bool,
     paused: bool,
     duration: f64,
@@ -118,6 +143,7 @@ impl App {
             duration: settings.photo_duration,
             fullscreen: settings.fullscreen,
             show_info: settings.show_info,
+            show_counter: settings.show_counter,
             settings,
             proxy,
             gl: None,
@@ -127,6 +153,13 @@ impl App {
             moving: false,
             menu: MoveMenu::default(),
             layout: None,
+            panel_open: false,
+            panel: Panel::default(),
+            panel_layout: None,
+            sources_dirty: false,
+            dropped: Vec::new(),
+            picking: false,
+            wheel: 0.0,
             undo: Vec::new(),
             toast: None,
             pointer: PhysicalPosition::new(0.0, 0.0),
@@ -209,6 +242,9 @@ impl App {
                 ("input-vo-keyboard", "no"),
                 ("terminal", "no"),
                 ("idle", "yes"),
+                // Keep drawing while idle, so the OSD (the sources panel, the
+                // "no folders" hint) shows before anything plays.
+                ("force-window", "yes"),
                 ("keep-open", "no"),
                 ("loop-playlist", "inf"),
                 ("prefetch-playlist", "yes"),
@@ -376,8 +412,14 @@ impl App {
             photo_duration: Some(self.duration),
             fullscreen: Some(self.fullscreen),
             show_info: Some(self.show_info),
+            show_counter: Some(self.show_counter),
             last_file: current,
             last_index,
+            sources: if self.settings.save_sources {
+                Some(self.settings.sources.clone())
+            } else {
+                self.settings.kept_sources.clone()
+            },
         };
         if let Err(e) = state::save(&self.settings.state_path, &state) {
             eprintln!(
@@ -433,11 +475,14 @@ impl App {
         }
     }
 
-    fn draw_info(&self) {
-        let Some(mpv) = self.mpv.filter(|_| self.show_info) else {
-            self.overlay(OVERLAY_INFO, None);
-            return;
-        };
+    /// The info line and the counter, which both follow the file on screen.
+    fn draw_status(&self) {
+        self.draw_info();
+        self.draw_counter();
+    }
+
+    /// The file on screen, counted from 1, and the number of files.
+    fn position(&self, mpv: &Mpv) -> (i64, i64) {
         let mut pos = mpv.get_property::<i64>("playlist-pos").unwrap_or(-1);
         let mut count = mpv.get_property::<i64>("playlist-count").unwrap_or(0);
         // In order, count from the start of the library, not of the rotated playlist.
@@ -453,6 +498,29 @@ impl App {
                 count = self.settings.library.len() as i64;
             }
         }
+        (pos + 1, count)
+    }
+
+    fn draw_counter(&self) {
+        let Some(mpv) = self.mpv.filter(|_| self.show_counter && !self.empty) else {
+            self.overlay(OVERLAY_COUNTER, None);
+            return;
+        };
+        let (pos, count) = self.position(mpv);
+        let (w, h) = self.size();
+        let line = format!("{pos} / {count}");
+        self.overlay(
+            OVERLAY_COUNTER,
+            Some(&overlay::counter(&line, w, h, self.font_size())),
+        );
+    }
+
+    fn draw_info(&self) {
+        let Some(mpv) = self.mpv.filter(|_| self.show_info) else {
+            self.overlay(OVERLAY_INFO, None);
+            return;
+        };
+        let (pos, count) = self.position(mpv);
         let name = mpv.get_property::<String>("filename").unwrap_or_default();
         let mode = if self.paused {
             "manual".to_string()
@@ -460,7 +528,7 @@ impl App {
             format!("auto {} s", fmt_secs(self.duration))
         };
         let shuffle = if self.shuffled { " · shuffle" } else { "" };
-        let line = format!("{} / {count} · {name} · {mode}{shuffle}", pos + 1);
+        let line = format!("{pos} / {count} · {name} · {mode}{shuffle}");
         self.overlay(
             OVERLAY_INFO,
             Some(&overlay::info(&line, self.size().1, self.font_size())),
@@ -470,17 +538,42 @@ impl App {
     fn draw_message(&self) {
         if self.empty {
             let (w, h) = self.size();
-            let ass = overlay::message(&self.settings.empty_hint, w, h, self.font_size());
+            let hint = if self.settings.sources.is_empty() {
+                "No folders to play.\nPress O, then A to add one, or drop folders onto the window."
+            } else {
+                "No photos or videos in these folders.\nPress O to change them."
+            };
+            let ass = overlay::message(hint, w, h, self.font_size());
             self.overlay(OVERLAY_MESSAGE, Some(&ass));
         } else {
             self.overlay(OVERLAY_MESSAGE, None);
         }
     }
 
+    fn draw_panel(&mut self) {
+        if !self.panel_open {
+            self.panel_layout = None;
+            self.overlay(OVERLAY_PANEL, None);
+            return;
+        }
+        let (fs, h) = (self.font_size(), self.size().1);
+        // Bottom-left corner, above the info line when it shows.
+        let mut bottom = h - fs;
+        if self.show_info {
+            bottom -= fs * 0.85 * 1.6 + fs * 0.3;
+        }
+        let layout = self.panel.layout(&self.settings.sources, fs, bottom);
+        let ass =
+            overlay::sources_panel(&self.panel, &self.settings.sources, &layout, self.shuffled);
+        self.panel_layout = Some(layout);
+        self.overlay(OVERLAY_PANEL, Some(&ass));
+    }
+
     fn redraw_overlays(&mut self) {
         self.draw_menu();
+        self.draw_panel();
         self.draw_toast();
-        self.draw_info();
+        self.draw_status();
         self.draw_message();
     }
 
@@ -534,7 +627,7 @@ impl App {
             format!("Autoplay on · {} s per photo", fmt_secs(self.duration))
         };
         self.notify(&text, false);
-        self.draw_info();
+        self.draw_status();
     }
 
     fn toggle_shuffle(&mut self) {
@@ -548,7 +641,8 @@ impl App {
             },
             false,
         );
-        self.draw_info();
+        self.draw_status();
+        self.draw_panel();
     }
 
     fn change_duration(&mut self, delta: f64) {
@@ -557,7 +651,7 @@ impl App {
             let _ = mpv.set_property("image-display-duration", self.duration);
         }
         self.notify(&format!("Photo time: {} s", fmt_secs(self.duration)), false);
-        self.draw_info();
+        self.draw_status();
     }
 
     fn toggle_fullscreen(&mut self) {
@@ -576,6 +670,7 @@ impl App {
             );
             return;
         }
+        self.close_panel();
         self.moving = true;
         self.menu.reset();
         self.set_cursor_visible(true);
@@ -585,6 +680,167 @@ impl App {
     fn leave_move_mode(&mut self) {
         self.moving = false;
         self.draw_menu();
+    }
+
+    // ── sources ──────────────────────────────────────────────────────────
+
+    fn open_panel(&mut self) {
+        self.leave_move_mode();
+        self.panel_open = true;
+        self.panel
+            .refresh(&self.settings.sources, &self.settings.skip);
+        self.panel.clamp(&self.settings.sources);
+        self.panel.reveal();
+        self.set_cursor_visible(true);
+        self.draw_panel();
+        if !self.settings.save_sources {
+            self.notify(
+                "Folders from the command line: changes last for this run only",
+                false,
+            );
+        }
+    }
+
+    fn close_panel(&mut self) {
+        if self.panel_open {
+            self.panel_open = false;
+            self.draw_panel();
+        }
+    }
+
+    /// Takes the subfolders of source `i` in (unfolded) or leaves them out.
+    fn set_subfolders(&mut self, i: usize, on: bool) {
+        let Some(s) = self.settings.sources.get(i) else {
+            return;
+        };
+        if s.subfolders == on || (on && !self.panel.has_subfolders(s)) {
+            return;
+        }
+        self.settings.sources[i].subfolders = on;
+        self.panel
+            .refresh(&self.settings.sources, &self.settings.skip);
+        self.panel.select_source(&self.settings.sources, i);
+        self.sources_dirty = true;
+        self.draw_panel();
+    }
+
+    /// The source the cursor is on, or whose subfolder it is on.
+    fn source_at_cursor(&self) -> Option<usize> {
+        match self.panel.row_at_cursor(&self.settings.sources) {
+            Row::Source(i) | Row::Sub { source: i, .. } => Some(i),
+            Row::Shuffle => None,
+        }
+    }
+
+    /// Enter on a row: fold or unfold a source, or switch shuffle.
+    fn activate_row(&mut self) {
+        match self.panel.row_at_cursor(&self.settings.sources) {
+            Row::Source(i) => self.set_subfolders(i, !self.settings.sources[i].subfolders),
+            Row::Sub { source, .. } => self.set_subfolders(source, false),
+            Row::Shuffle => self.toggle_shuffle(),
+        }
+    }
+
+    fn remove_at_cursor(&mut self) {
+        let Row::Source(i) = self.panel.row_at_cursor(&self.settings.sources) else {
+            return;
+        };
+        let gone = self.settings.sources.remove(i);
+        self.panel
+            .refresh(&self.settings.sources, &self.settings.skip);
+        self.panel.clamp(&self.settings.sources);
+        self.panel.reveal();
+        self.sources_dirty = true;
+        self.draw_panel();
+        self.notify(
+            &format!(
+                "Removed from the list: {} (its files stay)",
+                sources::display_path(&gone.path)
+            ),
+            false,
+        );
+    }
+
+    /// Opens the system folder dialog; the answer comes back as `UserEvent::Picked`.
+    fn pick_folders(&mut self) {
+        if self.picking {
+            return;
+        }
+        self.picking = true;
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let _ = proxy.send_event(UserEvent::Picked(files::pick_folders()));
+        });
+    }
+
+    /// Adds folders to the sources and shows them in the panel.
+    fn add_folders(&mut self, paths: Vec<PathBuf>) {
+        let dirs: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_dir()).collect();
+        if dirs.is_empty() {
+            self.notify("Only folders can be added", true);
+            return;
+        }
+        let (added, first) = sources::add(&mut self.settings.sources, &dirs);
+        if !self.panel_open {
+            self.open_panel();
+        } else {
+            self.panel
+                .refresh(&self.settings.sources, &self.settings.skip);
+        }
+        if let Some(i) = first {
+            self.panel.select_source(&self.settings.sources, i);
+        }
+        self.draw_panel();
+        if added > 0 {
+            self.sources_dirty = true;
+            let text = match added {
+                1 => "Added 1 folder".to_string(),
+                n => format!("Added {n} folders"),
+            };
+            self.notify(&text, false);
+        } else {
+            self.notify("Already in the list", false);
+        }
+    }
+
+    /// Reads the sources again and rebuilds the playlist, keeping the file on
+    /// screen when it still belongs to the slideshow.
+    fn reload_library(&mut self) {
+        let mut errors = Vec::new();
+        self.settings.library =
+            Library::scan(&self.settings.sources, &self.settings.skip, &mut errors);
+        for e in &errors {
+            eprintln!("slider: {e}");
+        }
+        if let Some(first) = errors.first() {
+            self.notify(&format!("Can't read {first}"), true);
+        }
+        let current = self
+            .mpv
+            .and_then(|m| m.get_property::<String>("path").ok())
+            .map(|p| heif::path_of(&p));
+        let library = &self.settings.library;
+        if library.is_empty() {
+            self.command("stop", &[]);
+            self.empty = true;
+            if let Some(gl) = &self.gl {
+                gl.window.set_title("Slider");
+            }
+        } else if let Some(i) = current.as_ref().and_then(|c| library.position(c)) {
+            let order = library.order(i, self.shuffled);
+            self.command("playlist-clear", &[]);
+            let _ = self.append_files(&order[1..]);
+        } else {
+            let start = library.start(None, None, self.shuffled);
+            let order = library.order(start, self.shuffled);
+            if let Err(e) = self.load_files(&order, "replace") {
+                self.notify(&format!("Can't play: {e}"), true);
+            }
+            self.empty = false;
+        }
+        self.draw_message();
+        self.draw_status();
+        self.save_state();
     }
 
     fn apply_choice(&mut self, choice: Choice) {
@@ -766,6 +1022,38 @@ impl App {
             _ => {}
         }
 
+        if self.panel_open {
+            let list = &self.settings.sources;
+            match code {
+                KeyCode::Escape | KeyCode::KeyO => return self.close_panel(),
+                KeyCode::ArrowUp => {
+                    self.panel.step(list, -1);
+                    return self.draw_panel();
+                }
+                KeyCode::ArrowDown => {
+                    self.panel.step(list, 1);
+                    return self.draw_panel();
+                }
+                KeyCode::Enter | KeyCode::NumpadEnter => return self.activate_row(),
+                KeyCode::Equal | KeyCode::NumpadAdd => {
+                    if let Some(i) = self.source_at_cursor() {
+                        self.set_subfolders(i, true);
+                    }
+                    return;
+                }
+                KeyCode::Minus | KeyCode::NumpadSubtract => {
+                    if let Some(i) = self.source_at_cursor() {
+                        self.set_subfolders(i, false);
+                    }
+                    return;
+                }
+                KeyCode::KeyA => return self.pick_folders(),
+                KeyCode::Backspace | KeyCode::Delete => return self.remove_at_cursor(),
+                // Other keys (S, D, I, F, M, Q…) work as they do outside the panel.
+                _ => {}
+            }
+        }
+
         if self.moving {
             let root = &self.settings.menu;
             let choice = match code {
@@ -783,6 +1071,9 @@ impl App {
                     Choice::Nothing
                 }
                 KeyCode::Enter | KeyCode::NumpadEnter => self.menu.choose_highlighted(root),
+                KeyCode::Delete => return self.trash_current(),
+                // D trashes unless an entry in this column has D as its hotkey.
+                KeyCode::KeyD if !self.menu.has_key(root, 'd') => return self.trash_current(),
                 _ => {
                     if let Some(n) = keys::digit(code) {
                         self.menu.choose_number(root, n)
@@ -798,17 +1089,25 @@ impl App {
 
         match code {
             KeyCode::KeyM => self.enter_move_mode(),
+            KeyCode::KeyO => self.open_panel(),
             KeyCode::KeyD | KeyCode::Delete => self.trash_current(),
             KeyCode::KeyS => self.toggle_shuffle(),
             KeyCode::KeyF => self.toggle_fullscreen(),
             KeyCode::KeyI => {
                 self.show_info = !self.show_info;
                 self.draw_info();
+                self.draw_panel();
+            }
+            KeyCode::KeyN => {
+                self.show_counter = !self.show_counter;
+                self.draw_counter();
             }
             KeyCode::KeyQ => el.exit(),
             KeyCode::Escape if self.fullscreen => self.toggle_fullscreen(),
-            KeyCode::Equal | KeyCode::NumpadAdd => self.change_duration(1.0),
-            KeyCode::Minus | KeyCode::NumpadSubtract => self.change_duration(-1.0),
+            KeyCode::ArrowUp | KeyCode::Equal | KeyCode::NumpadAdd => self.change_duration(1.0),
+            KeyCode::ArrowDown | KeyCode::Minus | KeyCode::NumpadSubtract => {
+                self.change_duration(-1.0)
+            }
             _ => {}
         }
     }
@@ -816,6 +1115,25 @@ impl App {
     fn on_pointer_moved(&mut self, pos: PhysicalPosition<f64>) {
         self.pointer = pos;
         self.set_cursor_visible(true);
+        if self.panel_open {
+            let hovered = self.panel_layout.as_ref().and_then(|l| l.hit(pos.x, pos.y));
+            let index = match hovered {
+                Some(Hit::Row(i)) => Some(i),
+                Some(Hit::Toggle(i)) => self
+                    .panel
+                    .rows(&self.settings.sources)
+                    .iter()
+                    .position(|r| *r == Row::Source(i)),
+                None => None,
+            };
+            if let Some(i) = index
+                && i != self.panel.cursor
+            {
+                self.panel.cursor = i;
+                self.draw_panel();
+            }
+            return;
+        }
         if !self.moving {
             return;
         }
@@ -834,6 +1152,28 @@ impl App {
     }
 
     fn on_click(&mut self) {
+        if self.panel_open {
+            let hit = self
+                .panel_layout
+                .as_ref()
+                .and_then(|l| l.hit(self.pointer.x, self.pointer.y));
+            match hit {
+                Some(Hit::Toggle(i)) => {
+                    self.set_subfolders(i, !self.settings.sources[i].subfolders)
+                }
+                Some(Hit::Row(i)) => {
+                    self.panel.cursor = i;
+                    if self.panel.row_at_cursor(&self.settings.sources) == Row::Shuffle {
+                        self.toggle_shuffle();
+                    } else {
+                        self.draw_panel();
+                    }
+                }
+                None => {}
+            }
+            self.save_state();
+            return;
+        }
         if !self.moving {
             return;
         }
@@ -845,6 +1185,29 @@ impl App {
         if let Some((depth, index)) = hit {
             let choice = self.menu.choose_at(&self.settings.menu, depth, index);
             self.apply_choice(choice);
+        }
+    }
+
+    /// The wheel scrolls the folder list while the pointer is over the panel.
+    fn on_wheel(&mut self, delta: MouseScrollDelta) {
+        let Some(layout) = self.panel_layout.as_ref().filter(|_| self.panel_open) else {
+            return;
+        };
+        if !layout.contains(self.pointer.x, self.pointer.y) {
+            return;
+        }
+        let rows = match delta {
+            MouseScrollDelta::LineDelta(_, y) => -(y.round() as isize),
+            MouseScrollDelta::PixelDelta(p) => {
+                self.wheel -= p.y / (layout.font_size * 1.6);
+                let whole = self.wheel.trunc();
+                self.wheel -= whole;
+                whole as isize
+            }
+        };
+        if rows != 0 {
+            self.panel.scroll_by(&self.settings.sources, rows);
+            self.draw_panel();
         }
     }
 
@@ -869,7 +1232,7 @@ impl App {
             if let Some(gl) = &self.gl {
                 gl.window.set_title(&format!("{name} — Slider"));
             }
-            self.draw_info();
+            self.draw_status();
             self.save_state();
         }
     }
@@ -895,6 +1258,7 @@ impl App {
                 self.mods = held;
             }
             Step::Move(x, y) => self.on_pointer_moved(PhysicalPosition::new(x, y)),
+            Step::Drop(path) => self.dropped.push(path),
             Step::Click(x, y) => {
                 self.on_pointer_moved(PhysicalPosition::new(x, y));
                 self.on_click();
@@ -938,6 +1302,17 @@ impl ApplicationHandler<UserEvent> for App {
                     gl.window.request_redraw();
                 }
             }
+            UserEvent::Picked(result) => {
+                self.picking = false;
+                match result {
+                    Ok(dirs) if dirs.is_empty() => {}
+                    Ok(dirs) => self.add_folders(dirs),
+                    Err(e) => self.notify(&format!("Can't open the folder dialog: {e}"), true),
+                }
+                if let Some(gl) = &self.gl {
+                    gl.window.focus_window();
+                }
+            }
         }
     }
 
@@ -969,6 +1344,8 @@ impl ApplicationHandler<UserEvent> for App {
                 button: MouseButton::Left,
                 ..
             } => self.on_click(),
+            WindowEvent::MouseWheel { delta, .. } => self.on_wheel(delta),
+            WindowEvent::DroppedFile(path) => self.dropped.push(path),
             _ => {}
         }
     }
@@ -976,12 +1353,19 @@ impl ApplicationHandler<UserEvent> for App {
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let now = Instant::now();
         self.run_script(el, now);
+        if !self.dropped.is_empty() {
+            let paths = std::mem::take(&mut self.dropped);
+            self.add_folders(paths);
+        }
+        if std::mem::take(&mut self.sources_dirty) {
+            self.reload_library();
+        }
         if self.toast.as_ref().is_some_and(|t| t.until <= now) {
             self.toast = None;
             self.draw_toast();
         }
         if self.cursor_hide_at.is_some_and(|t| t <= now) {
-            if self.moving {
+            if self.moving || self.panel_open {
                 self.cursor_hide_at = None;
             } else {
                 self.set_cursor_visible(false);

@@ -8,7 +8,12 @@
 
 use std::path::{Path, PathBuf};
 
+use std::collections::HashSet;
+
 use rand::seq::SliceRandom;
+
+use crate::files;
+use crate::sources::Source;
 
 #[derive(Debug, Default)]
 pub struct Library {
@@ -18,7 +23,23 @@ pub struct Library {
 }
 
 impl Library {
+    #[cfg(test)]
     pub fn new(files: Vec<PathBuf>, roots: Vec<PathBuf>) -> Self {
+        Self { files, roots }
+    }
+
+    /// Reads the sources, in their order; unreadable folders go to `errors`.
+    /// Folders in `skip` (move targets) are left out.
+    pub fn scan(sources: &[Source], skip: &HashSet<PathBuf>, errors: &mut Vec<String>) -> Self {
+        let mut files = Vec::new();
+        let mut roots = Vec::new();
+        for s in sources {
+            files::scan(&s.path, s.subfolders, skip, &mut files, errors);
+            roots.push(s.path.clone());
+        }
+        // A folder given twice, or nested in another source, must not repeat files.
+        let mut seen = HashSet::new();
+        files.retain(|f| seen.insert(f.clone()));
         Self { files, roots }
     }
 

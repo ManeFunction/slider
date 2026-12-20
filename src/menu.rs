@@ -194,6 +194,11 @@ impl MoveMenu {
         self.choose(root, index_of_number(n))
     }
 
+    /// Whether an item in the deepest column has `key` as its hotkey.
+    pub fn has_key(&self, root: &[MenuNode], key: char) -> bool {
+        self.current(root).iter().any(|n| n.label.key == Some(key))
+    }
+
     pub fn choose_key(&mut self, root: &[MenuNode], key: char) -> Choice {
         match self
             .current(root)

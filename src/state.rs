@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::sources::Source;
+
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
@@ -13,10 +15,14 @@ pub struct State {
     pub photo_duration: Option<f64>,
     pub fullscreen: Option<bool>,
     pub show_info: Option<bool>,
+    pub show_counter: Option<bool>,
     /// The file on screen when the app was closed.
     pub last_file: Option<PathBuf>,
     /// Its place in the plain order, used when the file is gone.
     pub last_index: Option<usize>,
+    /// The folders to play (edited in the sources panel). `None` before the
+    /// first save, when the config's old `[[source]]` list is taken instead.
+    pub sources: Option<Vec<Source>>,
 }
 
 /// `config.toml` → `config.state.toml`.
@@ -24,12 +30,17 @@ pub fn path_for(config: &Path) -> PathBuf {
     config.with_extension("state.toml")
 }
 
-/// A missing or unreadable file gives the empty state.
+/// A missing or unreadable file gives the empty state. A file that doesn't
+/// parse is kept as `.broken`, so the folder list in it isn't lost.
 pub fn load(path: &Path) -> State {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|t| toml::from_str(&t).ok())
-        .unwrap_or_default()
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return State::default();
+    };
+    toml::from_str(&text).unwrap_or_else(|e| {
+        eprintln!("slider: {}: {e}", path.display());
+        let _ = std::fs::write(path.with_extension("broken"), &text);
+        State::default()
+    })
 }
 
 /// Writes through a temporary file, so a crash can't leave half a file.
@@ -58,6 +69,16 @@ mod tests {
             photo_duration: Some(7.0),
             last_file: Some(PathBuf::from("/x/Фото 1.jpg")),
             last_index: Some(3),
+            sources: Some(vec![
+                Source {
+                    path: PathBuf::from("/a"),
+                    subfolders: true,
+                },
+                Source {
+                    path: PathBuf::from("/b b"),
+                    subfolders: false,
+                },
+            ]),
             ..State::default()
         };
         save(&p, &s).unwrap();

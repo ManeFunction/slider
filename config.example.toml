@@ -1,4 +1,5 @@
 # Slider settings. Paths may start with ~ (your home folder).
+# The folders to play are picked in the app: press O.
 
 # Seconds each photo stays on screen while autoplay is on. Videos always play to the end.
 photo_duration = 5
@@ -11,17 +12,6 @@ fullscreen = false
 exclude_move_targets = true
 # Font for the menu and messages, e.g. "Helvetica Neue". Empty: mpv's default.
 font = ""
-
-# ── Sources: the folders the slideshow plays from ─────────────────────────
-# Add one [[source]] block per folder. subfolders = true also takes files from subfolders.
-
-[[source]]
-path = "~/Pictures"
-subfolders = false
-
-# [[source]]
-# path = "~/Downloads/Camera"
-# subfolders = true
 
 # ── Move menu: M opens it ─────────────────────────────────────────────────
 # An entry with `path` is a folder; an entry with `items` is a category.

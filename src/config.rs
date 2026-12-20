@@ -1,4 +1,6 @@
-//! The settings file: input folders, slideshow options and the move menu.
+//! The settings file: slideshow options and the move menu. The source
+//! folders live in the saved state; an old `[[source]]` list here is taken
+//! over once, on the first start without one.
 
 use std::path::{Path, PathBuf};
 
@@ -22,6 +24,7 @@ pub struct Config {
     pub exclude_move_targets: bool,
     /// Font for the on-screen menu and messages; empty means mpv's default.
     pub font: String,
+    /// Old place of the source folders; read only until the state has its own list.
     pub source: Vec<Source>,
     #[serde(rename = "move")]
     pub moves: Vec<RawNode>,
