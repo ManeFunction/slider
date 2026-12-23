@@ -40,19 +40,35 @@ impl Label {
         }
     }
 
+    /// The name as written in the config, with the hotkey in brackets.
+    pub fn raw(&self) -> String {
+        let Some(at) = self.underline else {
+            return self.text.clone();
+        };
+        let mut out = String::with_capacity(self.text.len() + 2);
+        for (i, c) in self.text.chars().enumerate() {
+            if i == at {
+                out.extend(['[', c, ']']);
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
     /// The hotkey letter as written in the name.
     pub fn key_char(&self) -> Option<char> {
         self.underline.and_then(|i| self.text.chars().nth(i))
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MenuNode {
     pub label: Label,
     pub kind: NodeKind,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum NodeKind {
     Folder(PathBuf),
     Category(Vec<MenuNode>),
@@ -61,6 +77,36 @@ pub enum NodeKind {
 impl MenuNode {
     pub fn is_category(&self) -> bool {
         matches!(self.kind, NodeKind::Category(_))
+    }
+}
+
+/// Fails when `label` has the hotkey of another entry in `level`. The entry
+/// at `own` is the one being renamed and doesn't count.
+pub fn check_hotkey(level: &[MenuNode], label: &Label, own: Option<usize>) -> Result<(), String> {
+    let Some(key) = label.key else { return Ok(()) };
+    match level
+        .iter()
+        .enumerate()
+        .find(|(i, n)| Some(*i) != own && n.label.key == Some(key))
+    {
+        Some((_, other)) => Err(format!(
+            "Hotkey “{}” is used twice in the same menu: “{}” and “{}”",
+            label.key_char().unwrap_or(key),
+            other.label.text,
+            label.text
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The entries of the category that the indices in `open` lead to.
+pub fn level_mut<'a>(root: &'a mut Vec<MenuNode>, open: &[usize]) -> &'a mut Vec<MenuNode> {
+    let Some((&i, rest)) = open.split_first() else {
+        return root;
+    };
+    match &mut root[i].kind {
+        NodeKind::Category(sub) => level_mut(sub, rest),
+        NodeKind::Folder(_) => unreachable!("only categories open"),
     }
 }
 
@@ -278,9 +324,9 @@ pub fn text_width(text: &str, font_size: f64) -> f64 {
 }
 
 impl MoveMenu {
-    /// Places the header and one column per level in the top-left corner.
+    /// Places the header lines and one column per level in the top-left corner.
     /// Each column starts level with the item that opened it.
-    pub fn layout(&self, root: &[MenuNode], font_size: f64) -> Layout {
+    pub fn layout(&self, root: &[MenuNode], font_size: f64, header: &[String]) -> Layout {
         let pad = font_size * 0.7;
         let row_h = font_size * 1.6;
         let margin = font_size;
@@ -288,18 +334,21 @@ impl MoveMenu {
         let arrow_w = font_size * 1.2;
         let gap = font_size * 0.3;
 
-        let header_w = text_width(HEADER, font_size * 0.8) + pad * 2.0;
+        let header_w = header
+            .iter()
+            .map(|l| text_width(l, font_size * 0.8))
+            .fold(0.0, f64::max);
         let header = Rect {
             x: margin,
             y: margin,
-            w: header_w,
-            h: row_h,
+            w: header_w + pad * 2.0,
+            h: row_h * header.len() as f64,
         };
 
         let mut columns = Vec::new();
         let mut rows = Vec::new();
         let mut x = margin;
-        let mut top = margin + row_h + gap;
+        let mut top = margin + header.h + gap;
         for depth in 0..=self.open.len() {
             let items = self.column(root, depth);
             let text_w = items
@@ -392,7 +441,9 @@ mod tests {
         assert_eq!(l.underline, Some(2));
         assert_eq!(l.key, Some('e'));
         assert_eq!(l.key_char(), Some('e'));
+        assert_eq!(l.raw(), "Fi[e]lds");
         let plain = Label::parse("No [key] here");
+        assert_eq!(plain.raw(), "No [key] here");
         assert_eq!(plain.text, "No [key] here");
         assert_eq!(plain.key, None);
         let ru = Label::parse("[Л]еса");
@@ -459,7 +510,7 @@ mod tests {
         let root = tree();
         let mut m = MoveMenu::default();
         m.choose_number(&root, 1);
-        let l = m.layout(&root, 20.0);
+        let l = m.layout(&root, 20.0, &[HEADER.to_string()]);
         assert_eq!(l.columns.len(), 2);
         assert_eq!(l.rows.len(), 5);
         let second = l

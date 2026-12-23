@@ -9,6 +9,7 @@ A small and fast slideshow for photos and videos that also lets you sort them in
 - **M** opens the move menu in the top-left corner, where you send the file on screen to a folder with a number or
   a letter key, the arrow keys or the mouse. The next file comes up and the menu stays open until you press **Esc**,
   so you can sort a bunch of files in a row.
+- **Shift+M** lets you edit that menu right in the app, and also export it to a file and import it back.
 - **D** sends the file on screen to the Trash.
 - **Cmd+Z** (Ctrl+Z on Linux) undoes moves and deletions, one by one.
 - It picks up where you left off: the next start shows the file you quit on, with the same autoplay, shuffle, photo
@@ -45,18 +46,43 @@ The main options are `-s` for shuffle, `-d SEC` for seconds per photo, `-f` for 
 | Home (Fn+←), Cmd+← | first file of this folder; press again for the first file of all |
 | O | open the folders panel |
 | M | open the move menu |
+| Shift+M | edit the move menu |
 | S | shuffle on/off (all folders as one pool) |
 | ↑ ↓, + − | photo time ±1 s |
 | I | file info (number, name, mode) |
 | N | file counter `N / M` in the bottom-right corner (on by default) |
 | F, Cmd+F | full screen; Esc leaves it |
 | D, Cmd+Backspace | move the file to the Trash; in the move menu too, where an entry with the hotkey D wins over it |
-| Cmd+Z | undo the last move or deletion |
+| Cmd+Z | undo the last move or deletion; in the move folder editor, the last change to the menu |
 | Q, Cmd+Q | quit |
 
 In the move menu you pick an entry by its number (1 to 9, then 0) or by the underlined letter, but ↑ ↓ with Enter and the
 mouse (hover and click) work too. Backspace goes up a level and Esc closes the menu. Space, ← →, Home, Cmd+← and D keep
 working while it's open. Keys are matched by position, so the menu also works with the Russian layout on.
+
+## Move folder editor
+
+**Shift+M** opens the move menu for editing, so you don't have to touch the config by hand. If the menu is already open,
+you stay at the same place in it. The line above the list shows where the highlighted folder actually is on disk.
+
+- ↑ ↓ (or the mouse) pick an entry. **Enter** opens a category or renames a folder.
+- **Esc** goes up a level, and at the top level it closes the editor. **Shift+M** closes it from anywhere, except while
+  you are typing a name.
+- **A** adds folders to the open list, or you can just drop them onto the window.
+- **C** makes a new category.
+- **R** renames an entry. The hotkey letter goes in brackets, same as in the config: `[F]orest`.
+- **P** points an entry to another folder and keeps its name.
+- **Shift+↑ ↓** moves an entry up or down, and its number changes with it.
+- **Backspace** removes an entry, and a category goes with everything in it. But that's only about the menu, your files
+  and folders stay on disk.
+- **E** exports the whole menu to a file, and **I** imports it back. Import **replaces** the current menu and doesn't merge
+  with it. The file has the same `[[move]]` format as the config, so you can import a whole config too, or paste an
+  exported file into one.
+- **Cmd+Z** undoes changes to the menu one by one, including an import.
+
+Every change is saved at once, there is no save button. Space, ← → and Home still control the slideshow, but D and
+Cmd+Backspace do not delete anything here, so you can't lose a photo while cleaning up the menu. The only thing you can't
+do for now is move an entry to another category, you need to remove it and add it again there.
 
 ## Folders panel
 
@@ -105,6 +131,10 @@ name = "[T]rash"           # folders may sit at the top level
 path = "~/Pictures/Trash"
 ```
 
+The `[[move]]` entries work until you change the menu in the app (**Shift+M**). After that the app keeps its own list and
+**ignores the ones in the config**, so if you edit them later and nothing happens, that's why. To go back to them, just
+import the config file in the editor.
+
 The letter in brackets is the hotkey of the entry. It shows underlined, without the brackets, and it may be anywhere in
 the name. Russian letters work too. The only thing is that letters must differ within one level of the menu, and if they
 clash, the app reports it when it starts.
@@ -115,9 +145,10 @@ disks copy the file first and only then delete the original.
 ## Saved session
 
 The app **never rewrites your config**. Everything it needs to remember goes to `config.state.toml` next to it: the folder
-list from the panel, autoplay, shuffle, photo time, full screen, the info line, the counter and the file on screen. Saved
-values beat the config, and options given on the command line beat both. If the last file is gone, the slideshow starts at
-the file that followed it. `slider -n` ignores the saved session once, except for the folder list.
+list from the panel, the move menu (if you edited it in the app), autoplay, shuffle, photo time, full screen, the info
+line, the counter and the file on screen. Saved values beat the config, and options given on the command line beat both.
+If the last file is gone, the slideshow starts at the file that followed it. `slider -n` ignores the saved session once,
+except for the folder list and the move menu.
 
 Folders given on the command line play for that run only and do not touch the saved list. Configs from older versions may
 still have `[[source]]` entries, they are taken over into the saved list on the first start and ignored after that. And if
@@ -139,5 +170,6 @@ SLIDER_TEST_SNAPS=/tmp/snaps SLIDER_TEST_SCRIPT="wait:1500 key:KeyM snap:menu ke
   cargo run -- -c test.toml
 ```
 
-The steps are `wait:MS`, `key:KeyM`, `cmd:KeyZ` (with Cmd/Ctrl), `move:X,Y`, `click:X,Y`, `drop:PATH` (a folder dropped
-onto the window), `snap:NAME` (writes `NAME.ppm`) and `quit`. `SLIDER_MPV_LOG=1` prints mpv's log.
+The steps are `wait:MS`, `key:KeyM`, `cmd:KeyZ` (with Cmd/Ctrl), `shift:KeyM`, `type:TEXT` (into a name field, no spaces),
+`import:FILE` and `export:FILE` (the move menu, without the file dialog), `move:X,Y`, `click:X,Y`, `drop:PATH` (a folder
+dropped onto the window), `snap:NAME` (writes `NAME.ppm`) and `quit`. `SLIDER_MPV_LOG=1` prints mpv's log.

@@ -1,12 +1,14 @@
 //! The settings file: slideshow options and the move menu. The source
-//! folders live in the saved state; an old `[[source]]` list here is taken
+//! folders live in the saved state, and so does the menu once it is edited in
+//! the app; an old `[[source]]` list here is taken
 //! over once, on the first start without one.
 
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use crate::menu::{Label, MenuNode, NodeKind};
+use crate::menu::{self, Label, MenuNode, NodeKind};
+use crate::sources::display_path;
 
 pub const EXAMPLE: &str = include_str!("../config.example.toml");
 
@@ -54,14 +56,24 @@ pub struct Source {
     pub subfolders: bool,
 }
 
-/// A move menu entry as written in the file: a folder (`path`) or a category (`items`).
-#[derive(Debug, Deserialize)]
+/// A move menu entry as written in the file: a folder (`path`) or a category
+/// (`items`, which may be an empty list).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RawNode {
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    #[serde(default)]
-    pub items: Vec<RawNode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub items: Option<Vec<RawNode>>,
+}
+
+/// An exported move menu. Other settings are ignored when reading, so a whole
+/// config can be imported too.
+#[derive(Debug, Serialize, Deserialize)]
+struct MoveFile {
+    #[serde(rename = "move", default)]
+    moves: Vec<RawNode>,
 }
 
 /// `$XDG_CONFIG_HOME/slider/config.toml`, or `~/.config/slider/config.toml`.
@@ -121,7 +133,7 @@ pub fn parse(text: &str) -> Result<Config, String> {
 }
 
 /// Turns the raw entries into the menu tree and checks it: every entry is
-/// either a folder or a non-empty category, and hotkeys are unique per level.
+/// either a folder or a category, and hotkeys are unique per level.
 pub fn build_menu(raw: &[RawNode]) -> Result<Vec<MenuNode>, String> {
     build_level(raw, &[])
 }
@@ -139,31 +151,62 @@ fn build_level(raw: &[RawNode], trail: &[&str]) -> Result<Vec<MenuNode>, String>
                 trail.join(" › ")
             ));
         }
-        let kind = match (&item.path, item.items.is_empty()) {
-            (Some(_), false) => {
+        let kind = match (&item.path, &item.items) {
+            (Some(_), Some(items)) if !items.is_empty() => {
                 return Err(format!("“{where_}” has both `path` and `items`: pick one"));
             }
-            (None, true) => {
+            (None, None) => {
                 return Err(format!(
                     "“{where_}” needs a `path` (folder) or `items` (category)"
                 ));
             }
-            (Some(p), true) => NodeKind::Folder(expand(p)),
-            (None, false) => NodeKind::Category(build_level(&item.items, &here)?),
+            (Some(p), _) => NodeKind::Folder(expand(p)),
+            (None, Some(items)) => NodeKind::Category(build_level(items, &here)?),
         };
-        if let Some(key) = label.key
-            && let Some(other) = nodes.iter().find(|n| n.label.key == Some(key))
-        {
-            return Err(format!(
-                "Hotkey “{}” is used twice in the same menu: “{}” and “{}”",
-                label.key_char().unwrap_or(key),
-                other.label.text,
-                label.text
-            ));
-        }
+        menu::check_hotkey(&nodes, &label, None)?;
         nodes.push(MenuNode { label, kind });
     }
     Ok(nodes)
+}
+
+/// The tree as entries to write to a file, with `~` for the home folder.
+pub fn to_raw(nodes: &[MenuNode]) -> Vec<RawNode> {
+    nodes
+        .iter()
+        .map(|n| {
+            let (path, items) = match &n.kind {
+                NodeKind::Folder(p) => {
+                    let p = std::path::absolute(p).unwrap_or_else(|_| p.clone());
+                    (Some(display_path(&p)), None)
+                }
+                NodeKind::Category(items) => (None, Some(to_raw(items))),
+            };
+            RawNode {
+                name: n.label.raw(),
+                path,
+                items,
+            }
+        })
+        .collect()
+}
+
+/// Writes the menu to a file, in the format of the config.
+pub fn export_menu(path: &Path, nodes: &[MenuNode]) -> Result<(), String> {
+    let text = toml::to_string(&MoveFile {
+        moves: to_raw(nodes),
+    })
+    .map_err(|e| e.to_string())?;
+    std::fs::write(path, format!("# Slider move folders\n\n{text}")).map_err(|e| e.to_string())
+}
+
+/// Reads the menu from an exported file or a config.
+pub fn import_menu(path: &Path) -> Result<Vec<MenuNode>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let file: MoveFile = toml::from_str(&text).map_err(|e| e.message().to_string())?;
+    if file.moves.is_empty() {
+        return Err("there are no move folders in this file".into());
+    }
+    build_menu(&file.moves)
 }
 
 /// All folder paths in the tree.
@@ -229,6 +272,41 @@ mod tests {
         )
         .unwrap();
         assert!(build_menu(&c.moves).unwrap_err().contains("twice"));
+    }
+
+    #[test]
+    fn export_and_import_give_the_same_menu() {
+        let c = parse(
+            r#"
+            [[move]]
+            name = "[Л]еса"
+              [[move.items]]
+              name = "Mountains"
+                [[move.items.items]]
+                name = "A \"[q]uoted\" one"
+                path = "~/Pictures/Alps"
+              [[move.items]]
+              name = "Later"
+              items = []
+            [[move]]
+            name = "[T]rash"
+            path = "/t"
+            "#,
+        )
+        .unwrap();
+        let menu = build_menu(&c.moves).unwrap();
+        let file = std::env::temp_dir().join(format!("slider-export-{}.toml", std::process::id()));
+        export_menu(&file, &menu).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("~/Pictures/Alps"));
+        assert_eq!(import_menu(&file).unwrap(), menu);
+        // An exported file also works as a config, and a config can be imported.
+        assert_eq!(build_menu(&parse(&text).unwrap().moves).unwrap(), menu);
+        std::fs::write(&file, format!("shuffle = true\n{text}")).unwrap();
+        assert_eq!(import_menu(&file).unwrap(), menu);
+        std::fs::write(&file, "shuffle = true").unwrap();
+        assert!(import_menu(&file).is_err());
+        std::fs::remove_file(&file).unwrap();
     }
 
     #[test]

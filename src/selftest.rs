@@ -18,6 +18,12 @@ pub enum Step {
     Key(KeyCode),
     /// The key with Cmd (macOS) or Ctrl held.
     PrimaryKey(KeyCode),
+    ShiftKey(KeyCode),
+    /// Text typed into a name field.
+    Type(String),
+    /// A file picked in the import or export dialog, without the dialog.
+    Import(PathBuf),
+    Export(PathBuf),
     Move(f64, f64),
     Click(f64, f64),
     /// A file or folder dropped onto the window.
@@ -99,6 +105,10 @@ fn parse(token: &str) -> Option<Step> {
         "wait" => Step::Wait(Duration::from_millis(arg.parse().ok()?)),
         "key" => Step::Key(key_code(arg)?),
         "cmd" => Step::PrimaryKey(key_code(arg)?),
+        "shift" => Step::ShiftKey(key_code(arg)?),
+        "type" => Step::Type(arg.to_string()),
+        "import" => Step::Import(PathBuf::from(arg)),
+        "export" => Step::Export(PathBuf::from(arg)),
         "move" => point().map(|(x, y)| Step::Move(x, y))?,
         "click" => point().map(|(x, y)| Step::Click(x, y))?,
         "snap" => Step::Snap(arg.to_string()),

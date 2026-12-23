@@ -26,11 +26,13 @@ use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
 use winit::raw_window_handle::HasWindowHandle;
 use winit::window::{Fullscreen, Window, WindowId};
 
-use crate::files::{self, Moved};
+use crate::config::{self, RawNode};
+use crate::editor::Editor;
+use crate::files::{self, Dialog, Moved};
 use crate::heif::{self, HeifProtocol};
 use crate::keys;
 use crate::library::Library;
-use crate::menu::{Choice, Layout, MenuNode, MoveMenu};
+use crate::menu::{self, Choice, Layout, MenuNode, MoveMenu};
 use crate::overlay;
 use crate::selftest::{Script, Step};
 use crate::sources::{self, Hit, Panel, PanelLayout, Row, Source};
@@ -51,6 +53,8 @@ pub struct Settings {
     pub move_targets: HashSet<PathBuf>,
     pub exclude_targets: bool,
     pub menu: Vec<MenuNode>,
+    /// The menu as saved in the state; `None` while it comes from the config.
+    pub moves: Option<Vec<RawNode>>,
     pub photo_duration: f64,
     pub shuffle: bool,
     pub autoplay: bool,
@@ -72,8 +76,8 @@ pub enum UserEvent {
     Mpv,
     /// mpv has a new frame to draw.
     Redraw,
-    /// The folder dialog closed (with no folders when cancelled).
-    Picked(std::io::Result<Vec<PathBuf>>),
+    /// A file dialog closed (with no paths when cancelled).
+    Picked(Dialog, std::io::Result<Vec<PathBuf>>),
 }
 
 const OVERLAY_MENU: &str = "1";
@@ -108,6 +112,10 @@ pub struct App {
     heif: Option<HeifProtocol>,
     moving: bool,
     menu: MoveMenu,
+    /// The move folder editor is open (never together with the menu).
+    editing: bool,
+    editor: Editor,
+    /// Where the menu or the editor is on screen.
     layout: Option<Layout>,
     panel_open: bool,
     panel: Panel,
@@ -116,7 +124,7 @@ pub struct App {
     sources_dirty: bool,
     /// Folders dropped onto the window, added before the next wait.
     dropped: Vec<PathBuf>,
-    /// The folder dialog is open.
+    /// A file dialog is open.
     picking: bool,
     /// Pixel scrolling (trackpads) left over from the last wheel event.
     wheel: f64,
@@ -155,6 +163,8 @@ impl App {
             heif: None,
             moving: false,
             menu: MoveMenu::default(),
+            editing: false,
+            editor: Editor::default(),
             layout: None,
             panel_open: false,
             panel: Panel::default(),
@@ -424,6 +434,7 @@ impl App {
             } else {
                 self.settings.kept_sources.clone()
             },
+            moves: self.settings.moves.clone(),
         };
         if let Err(e) = state::save(&self.settings.state_path, &state) {
             eprintln!(
@@ -458,13 +469,19 @@ impl App {
     }
 
     fn draw_menu(&mut self) {
-        if !self.moving {
+        let root = &self.settings.menu;
+        let (nav, header, typing) = if self.editing {
+            let e = &self.editor;
+            (&e.nav, e.header(root), e.field.is_some())
+        } else if self.moving {
+            (&self.menu, vec![menu::HEADER.to_string()], false)
+        } else {
             self.layout = None;
             self.overlay(OVERLAY_MENU, None);
             return;
-        }
-        let layout = self.menu.layout(&self.settings.menu, self.font_size());
-        let ass = overlay::menu(&self.menu, &self.settings.menu, &layout);
+        };
+        let layout = nav.layout(root, self.font_size(), &header);
+        let ass = overlay::menu(nav, root, &layout, &header, typing);
         self.layout = Some(layout);
         self.overlay(OVERLAY_MENU, Some(&ass));
     }
@@ -697,10 +714,7 @@ impl App {
 
     fn enter_move_mode(&mut self) {
         if self.settings.menu.is_empty() {
-            self.notify(
-                "No move folders yet: add [[move]] entries to the config",
-                true,
-            );
+            self.notify("No move folders yet: press Shift+M to add some", true);
             return;
         }
         self.close_panel();
@@ -710,8 +724,187 @@ impl App {
         self.draw_menu();
     }
 
+    /// Closes the move menu or its editor.
     fn leave_move_mode(&mut self) {
         self.moving = false;
+        self.editing = false;
+        self.editor.field = None;
+        self.draw_menu();
+    }
+
+    // ── move folder editor ───────────────────────────────────────────────
+
+    /// Opens the editor, at the same place when the move menu is open.
+    fn open_editor(&mut self) {
+        let (open, cursor) = if self.moving {
+            (self.menu.open.clone(), self.menu.cursor)
+        } else {
+            (Vec::new(), 0)
+        };
+        self.close_panel();
+        self.leave_move_mode();
+        self.editor.start(open, cursor);
+        self.editing = true;
+        self.set_cursor_visible(true);
+        self.draw_menu();
+    }
+
+    /// Changes wait while a dialog is open: its answer goes to the entry or
+    /// the column it was opened for.
+    fn editor_blocked(&mut self) -> bool {
+        if self.picking {
+            self.notify("Close the file dialog first", true);
+        }
+        self.picking
+    }
+
+    fn editor_key(&mut self, code: KeyCode) {
+        if self.editor_blocked() {
+            return;
+        }
+        let root = &mut self.settings.menu;
+        match code {
+            KeyCode::Escape => {
+                if !self.editor.nav.back() {
+                    return self.leave_move_mode();
+                }
+            }
+            KeyCode::ArrowUp | KeyCode::ArrowDown => {
+                let delta = if code == KeyCode::ArrowUp { -1 } else { 1 };
+                if !self.mods.shift_key() {
+                    self.editor.nav.step(root, delta);
+                } else if self.editor.shift(root, delta) {
+                    return self.menu_edited();
+                }
+            }
+            KeyCode::Enter | KeyCode::NumpadEnter => {
+                if !self.editor.open_highlighted(root) {
+                    self.editor.start_rename(root);
+                }
+            }
+            KeyCode::KeyR => self.editor.start_rename(root),
+            KeyCode::KeyC => self.editor.start_category(),
+            KeyCode::KeyA => return self.ask(Dialog::Targets),
+            KeyCode::KeyP => {
+                if self.editor.on_folder(root) {
+                    return self.ask(Dialog::TargetPath);
+                }
+                return self.notify("Only folders have a path", true);
+            }
+            KeyCode::Backspace | KeyCode::Delete => {
+                if let Some(name) = self.editor.remove(root) {
+                    self.menu_edited();
+                    self.notify(
+                        &format!("Removed from the menu: {name} (the files stay)"),
+                        false,
+                    );
+                }
+                return;
+            }
+            KeyCode::KeyI => return self.ask(Dialog::Import),
+            KeyCode::KeyE => {
+                if root.is_empty() {
+                    return self.notify("Nothing to export yet", true);
+                }
+                return self.ask(Dialog::Export);
+            }
+            _ => return,
+        }
+        self.draw_menu();
+    }
+
+    /// A key while a name is typed; `text` is what the key types.
+    fn field_key(&mut self, code: KeyCode, text: Option<&str>, repeat: bool) {
+        let Some(field) = &mut self.editor.field else {
+            return;
+        };
+        match code {
+            KeyCode::Enter | KeyCode::NumpadEnter if !repeat => {
+                match self.editor.commit(&mut self.settings.menu) {
+                    Ok(true) => return self.menu_edited(),
+                    Ok(false) => {}
+                    Err(e) => self.notify(&e, true),
+                }
+            }
+            KeyCode::Escape => self.editor.field = None,
+            KeyCode::Backspace => field.backspace(),
+            KeyCode::Delete => field.delete(),
+            KeyCode::ArrowLeft => field.left(),
+            KeyCode::ArrowRight => field.right(),
+            KeyCode::Home | KeyCode::ArrowUp => field.home(),
+            KeyCode::End | KeyCode::ArrowDown => field.end(),
+            _ => field.insert(text.unwrap_or_default()),
+        }
+        self.draw_menu();
+    }
+
+    fn undo_edit(&mut self) {
+        if self.editor_blocked() {
+            return;
+        }
+        if self.editor.undo(&mut self.settings.menu) {
+            self.menu_edited();
+            self.notify("Undone", false);
+        } else {
+            self.notify("No menu changes to undo", false);
+        }
+    }
+
+    /// Adds folders to the column open in the editor.
+    fn add_targets(&mut self, paths: Vec<PathBuf>) {
+        let dirs: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_dir()).collect();
+        if dirs.is_empty() {
+            return self.notify("Only folders can be added", true);
+        }
+        match self.editor.add(&mut self.settings.menu, &dirs) {
+            0 => self.notify("Already in this menu", false),
+            n => {
+                self.menu_edited();
+                self.notify(&added_text(n), false);
+            }
+        }
+    }
+
+    fn import_targets(&mut self, path: &Path) {
+        match config::import_menu(path) {
+            Ok(new) => {
+                self.editor.replace(&mut self.settings.menu, new);
+                self.menu_edited();
+                self.notify(
+                    "Move folders imported · Cmd/Ctrl+Z brings the old ones back",
+                    false,
+                );
+            }
+            Err(e) => self.notify(&format!("Can't import: {e}"), true),
+        }
+    }
+
+    fn export_targets(&mut self, path: &Path) {
+        match config::export_menu(path, &self.settings.menu) {
+            Ok(()) => self.notify(
+                &format!("Exported to {}", sources::display_path(path)),
+                false,
+            ),
+            Err(e) => self.notify(&format!("Can't export: {e}"), true),
+        }
+    }
+
+    /// Saves the changed menu and brings what depends on it up to date.
+    fn menu_edited(&mut self) {
+        self.settings.moves = Some(config::to_raw(&self.settings.menu));
+        // Its remembered places may not exist any more.
+        self.menu = MoveMenu::default();
+        let mut targets = Vec::new();
+        config::move_targets(&self.settings.menu, &mut targets);
+        let targets: HashSet<PathBuf> = targets.into_iter().collect();
+        if targets != self.settings.move_targets {
+            if self.settings.exclude_targets {
+                self.settings.skip = targets.clone();
+                self.sources_dirty = true;
+            }
+            self.settings.move_targets = targets;
+        }
+        self.save_state();
         self.draw_menu();
     }
 
@@ -787,16 +980,34 @@ impl App {
         );
     }
 
-    /// Opens the system folder dialog; the answer comes back as `UserEvent::Picked`.
-    fn pick_folders(&mut self) {
+    /// Opens a system file dialog; the answer comes back as `UserEvent::Picked`.
+    fn ask(&mut self, dialog: Dialog) {
         if self.picking {
             return;
         }
         self.picking = true;
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
-            let _ = proxy.send_event(UserEvent::Picked(files::pick_folders()));
+            let _ = proxy.send_event(UserEvent::Picked(dialog, files::ask(dialog)));
         });
+    }
+
+    /// Takes the answer of a file dialog.
+    fn picked(&mut self, dialog: Dialog, paths: Vec<PathBuf>) {
+        let Some(first) = paths.first().cloned() else {
+            return;
+        };
+        match dialog {
+            Dialog::Sources => self.add_folders(paths),
+            Dialog::Targets => self.add_targets(paths),
+            Dialog::TargetPath => {
+                if self.editor.set_path(&mut self.settings.menu, first) {
+                    self.menu_edited();
+                }
+            }
+            Dialog::Import => self.import_targets(&first),
+            Dialog::Export => self.export_targets(&first),
+        }
     }
 
     /// Adds folders to the sources and shows them in the panel.
@@ -819,11 +1030,7 @@ impl App {
         self.draw_panel();
         if added > 0 {
             self.sources_dirty = true;
-            let text = match added {
-                1 => "Added 1 folder".to_string(),
-                n => format!("Added {n} folders"),
-            };
-            self.notify(&text, false);
+            self.notify(&added_text(added), false);
         } else {
             self.notify("Already in the list", false);
         }
@@ -1005,8 +1212,19 @@ impl App {
             return;
         };
         let code = plus_minus(&event.logical_key).unwrap_or(code);
-        self.handle_key(el, code, event.repeat);
+        self.press(el, code, event.text.as_deref(), event.repeat);
         self.save_state();
+    }
+
+    /// Sends a key to the name field while one is open, else to the app.
+    fn press(&mut self, el: &ActiveEventLoop, code: KeyCode, text: Option<&str>, repeat: bool) {
+        if self.editor.field.is_none() {
+            self.handle_key(el, code, repeat);
+        } else if !self.primary() {
+            self.field_key(code, text, repeat);
+        } else if matches!(code, KeyCode::KeyQ | KeyCode::KeyW) {
+            el.exit();
+        }
     }
 
     fn handle_key(&mut self, el: &ActiveEventLoop, code: KeyCode, repeat: bool) {
@@ -1027,8 +1245,12 @@ impl App {
 
         if self.primary() {
             match code {
+                KeyCode::KeyZ if self.editing => self.undo_edit(),
                 KeyCode::KeyZ => self.undo_move(),
                 KeyCode::ArrowLeft => self.go_to_start(),
+                // In the editor Backspace is for entries, and Cmd+Z there
+                // wouldn't bring the file back.
+                KeyCode::Backspace | KeyCode::Delete if self.editing => {}
                 KeyCode::Backspace | KeyCode::Delete => self.trash_current(),
                 KeyCode::KeyQ | KeyCode::KeyW => el.exit(),
                 KeyCode::KeyF => self.toggle_fullscreen(),
@@ -1049,6 +1271,18 @@ impl App {
             _ => {}
         }
 
+        if code == KeyCode::KeyM && self.mods.shift_key() {
+            if !self.editing {
+                self.open_editor();
+            } else if !self.editor_blocked() {
+                self.leave_move_mode();
+            }
+            return;
+        }
+        if self.editing {
+            return self.editor_key(code);
+        }
+
         if self.panel_open {
             let list = &self.settings.sources;
             match code {
@@ -1062,7 +1296,7 @@ impl App {
                     return self.draw_panel();
                 }
                 KeyCode::Enter | KeyCode::NumpadEnter => return self.activate_row(),
-                KeyCode::KeyA => return self.pick_folders(),
+                KeyCode::KeyA => return self.ask(Dialog::Sources),
                 KeyCode::KeyE => return self.toggle_exclude_targets(),
                 KeyCode::Backspace | KeyCode::Delete => return self.remove_at_cursor(),
                 // Other keys (S, D, I, F, M, Q…) work as they do outside the panel.
@@ -1150,19 +1384,26 @@ impl App {
             }
             return;
         }
-        if !self.moving {
+        // The highlight stays put while its entry is renamed or a dialog is open.
+        let busy = self.editor.field.is_some() || self.picking;
+        if !self.moving && (!self.editing || busy) {
             return;
         }
+        let nav = if self.editing {
+            &mut self.editor.nav
+        } else {
+            &mut self.menu
+        };
         let hovered = self
             .layout
             .as_ref()
             .and_then(|l| l.hit(pos.x, pos.y))
             .map(|r| (r.depth, r.index));
         if let Some((depth, index)) = hovered
-            && depth == self.menu.open.len()
-            && index != self.menu.cursor
+            && depth == nav.open.len()
+            && index != nav.cursor
         {
-            self.menu.cursor = index;
+            nav.cursor = index;
             self.draw_menu();
         }
     }
@@ -1190,7 +1431,8 @@ impl App {
             self.save_state();
             return;
         }
-        if !self.moving {
+        let busy = self.editor.field.is_some() || self.picking;
+        if !self.moving && (!self.editing || busy) {
             return;
         }
         let hit = self
@@ -1199,6 +1441,10 @@ impl App {
             .and_then(|l| l.hit(self.pointer.x, self.pointer.y))
             .map(|r| (r.depth, r.index));
         if let Some((depth, index)) = hit {
+            if self.editing {
+                self.editor.select(&self.settings.menu, depth, index);
+                return self.draw_menu();
+            }
             let choice = self.menu.choose_at(&self.settings.menu, depth, index);
             self.apply_choice(choice);
         }
@@ -1260,7 +1506,16 @@ impl App {
             return;
         };
         match step {
-            Step::Key(code) => self.handle_key(el, code, false),
+            Step::Key(code) => self.press(el, code, None, false),
+            Step::ShiftKey(code) => {
+                let held = std::mem::replace(&mut self.mods, ModifiersState::SHIFT);
+                self.press(el, code, None, false);
+                self.mods = held;
+            }
+            // The key doesn't matter: the field takes the text.
+            Step::Type(text) => self.field_key(KeyCode::KeyA, Some(&text), false),
+            Step::Import(path) => self.picked(Dialog::Import, vec![path]),
+            Step::Export(path) => self.picked(Dialog::Export, vec![path]),
             Step::PrimaryKey(code) => {
                 let held = std::mem::replace(
                     &mut self.mods,
@@ -1270,7 +1525,7 @@ impl App {
                         ModifiersState::CONTROL
                     },
                 );
-                self.handle_key(el, code, false);
+                self.press(el, code, None, false);
                 self.mods = held;
             }
             Step::Move(x, y) => self.on_pointer_moved(PhysicalPosition::new(x, y)),
@@ -1304,6 +1559,13 @@ fn plus_minus(key: &Key) -> Option<KeyCode> {
     }
 }
 
+fn added_text(n: usize) -> String {
+    match n {
+        1 => "Added 1 folder".to_string(),
+        n => format!("Added {n} folders"),
+    }
+}
+
 fn fmt_secs(s: f64) -> String {
     if s.fract() == 0.0 {
         format!("{s:.0}")
@@ -1331,12 +1593,11 @@ impl ApplicationHandler<UserEvent> for App {
                     gl.window.request_redraw();
                 }
             }
-            UserEvent::Picked(result) => {
+            UserEvent::Picked(dialog, result) => {
                 self.picking = false;
                 match result {
-                    Ok(dirs) if dirs.is_empty() => {}
-                    Ok(dirs) => self.add_folders(dirs),
-                    Err(e) => self.notify(&format!("Can't open the folder dialog: {e}"), true),
+                    Ok(paths) => self.picked(dialog, paths),
+                    Err(e) => self.notify(&format!("Can't open the file dialog: {e}"), true),
                 }
                 if let Some(gl) = &self.gl {
                     gl.window.focus_window();
@@ -1384,7 +1645,13 @@ impl ApplicationHandler<UserEvent> for App {
         self.run_script(el, now);
         if !self.dropped.is_empty() {
             let paths = std::mem::take(&mut self.dropped);
-            self.add_folders(paths);
+            if !self.editing {
+                self.add_folders(paths);
+            } else if self.editor.field.is_some() {
+                self.notify("Finish the name first", true);
+            } else if !self.editor_blocked() {
+                self.add_targets(paths);
+            }
         }
         if std::mem::take(&mut self.sources_dirty) {
             self.reload_library();
@@ -1394,7 +1661,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.draw_toast();
         }
         if self.cursor_hide_at.is_some_and(|t| t <= now) {
-            if self.moving || self.panel_open {
+            if self.moving || self.editing || self.panel_open {
                 self.cursor_hide_at = None;
             } else {
                 self.set_cursor_visible(false);

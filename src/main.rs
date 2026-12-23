@@ -2,6 +2,7 @@
 
 mod app;
 mod config;
+mod editor;
 mod files;
 mod heif;
 mod imageio;
@@ -42,7 +43,7 @@ Keys:
   Space          autoplay on/off        ← →    previous / next
   Home, Cmd/Ctrl+←  first file of this folder; again: first file of all
   O              folders panel          S      shuffle on/off
-  M              move menu
+  M              move menu              Shift+M  edit the move folders
   ↑ ↓, + −       photo time ±1 s        I      file info
   F              full screen            Q      quit
   D, Delete      move the file to the Trash (in the menu too, unless an entry
@@ -55,7 +56,12 @@ or the mouse, work too; Backspace goes up a level; Esc closes the menu.
 In the folders panel: ↑ ↓ pick a folder; Enter or a click on [+] takes in its
 subfolders and shows them, Enter or [−] leaves them out again; A adds a folder
 (or drop folders onto the window); Backspace removes one from the list;
-S switches shuffle; E switches Exclude move targets; Esc closes the panel.";
+S switches shuffle; E switches Exclude move targets; Esc closes the panel.
+
+In the move folder editor: Enter opens a category or renames a folder; A adds
+folders (or drop them onto the window); C makes a category; R renames; P picks
+another folder for the entry; Shift+↑ ↓ reorders; Backspace removes the entry;
+Cmd/Ctrl+Z undoes; I imports and E exports the menu; Esc goes back.";
 
 struct Args {
     folders: Vec<PathBuf>,
@@ -136,16 +142,17 @@ fn main() -> ExitCode {
             config::Config::default()
         }
     };
-    let menu = config::build_menu(&cfg.moves).unwrap_or_else(|e| {
+
+    // The last session's choices beat the config; flags given now beat both.
+    // The folder list and the move menu are kept even with --fresh.
+    let state_path = state::path_for(&config_path);
+    let saved = state::load(&state_path);
+    let moves = saved.moves.clone();
+    let menu = config::build_menu(moves.as_deref().unwrap_or(&cfg.moves)).unwrap_or_else(|e| {
         eprintln!("slider: move menu: {e}");
         notices.push(format!("Move menu: {e}"));
         Vec::new()
     });
-
-    // The last session's choices beat the config; flags given now beat both.
-    // The folder list is kept even with --fresh.
-    let state_path = state::path_for(&config_path);
-    let saved = state::load(&state_path);
     let save_sources = args.folders.is_empty();
     let source_list: Vec<sources::Source> = if !save_sources {
         args.folders
@@ -209,6 +216,7 @@ fn main() -> ExitCode {
         move_targets,
         exclude_targets,
         menu,
+        moves,
         photo_duration: args
             .duration
             .or(saved.photo_duration.filter(|d| *d > 0.0))

@@ -116,38 +116,88 @@ pub fn subfolders(
     (out, false)
 }
 
-/// Asks for folders with the system's folder dialog (run off the main
-/// thread: it blocks until the dialog closes). Cancel gives an empty list.
-pub fn pick_folders() -> io::Result<Vec<PathBuf>> {
+/// What a system dialog asks for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Dialog {
+    /// Folders for the slideshow.
+    Sources,
+    /// Folders for the move menu.
+    Targets,
+    /// Another folder for one move menu entry.
+    TargetPath,
+    /// A file to read the move menu from.
+    Import,
+    /// A file to write the move menu to.
+    Export,
+}
+
+/// Asks with the system's file dialog (run off the main thread: it blocks
+/// until the dialog closes). Cancel gives an empty list.
+pub fn ask(dialog: Dialog) -> io::Result<Vec<PathBuf>> {
     #[cfg(target_os = "macos")]
-    let out = std::process::Command::new("osascript")
-        .args([
-            "-e",
-            "tell me to activate",
-            "-e",
-            "set picked to choose folder with prompt \"Add folders to the slideshow\" with multiple selections allowed",
-            "-e",
-            "set out to \"\"",
-            "-e",
-            "repeat with f in picked",
-            "-e",
-            "set out to out & POSIX path of f & linefeed",
-            "-e",
-            "end repeat",
-            "-e",
-            "return out",
-        ])
-        .output()?;
+    let out = {
+        let pick = match dialog {
+            Dialog::Sources => {
+                "choose folder with prompt \"Add folders to the slideshow\" with multiple selections allowed"
+            }
+            Dialog::Targets => {
+                "choose folder with prompt \"Add folders to the move menu\" with multiple selections allowed"
+            }
+            Dialog::TargetPath => "{choose folder with prompt \"Pick the folder for this entry\"}",
+            Dialog::Import => "{choose file with prompt \"Import move folders\"}",
+            Dialog::Export => {
+                "{choose file name with prompt \"Export move folders\" default name \"slider-folders.toml\"}"
+            }
+        };
+        let pick = format!("set picked to {pick}");
+        std::process::Command::new("osascript")
+            .args([
+                "-e",
+                "tell me to activate",
+                "-e",
+                &pick,
+                "-e",
+                "set out to \"\"",
+                "-e",
+                "repeat with f in picked",
+                "-e",
+                "set out to out & POSIX path of (contents of f) & linefeed",
+                "-e",
+                "end repeat",
+                "-e",
+                "return out",
+            ])
+            .output()?
+    };
     #[cfg(not(target_os = "macos"))]
-    let out = std::process::Command::new("zenity")
-        .args([
-            "--file-selection",
-            "--directory",
-            "--multiple",
-            "--separator=\n",
-            "--title=Add folders to the slideshow",
-        ])
-        .output()?;
+    let out = {
+        let args: &[&str] = match dialog {
+            Dialog::Sources => &[
+                "--directory",
+                "--multiple",
+                "--separator=\n",
+                "--title=Add folders to the slideshow",
+            ],
+            Dialog::Targets => &[
+                "--directory",
+                "--multiple",
+                "--separator=\n",
+                "--title=Add folders to the move menu",
+            ],
+            Dialog::TargetPath => &["--directory", "--title=Pick the folder for this entry"],
+            Dialog::Import => &["--title=Import move folders"],
+            Dialog::Export => &[
+                "--save",
+                "--confirm-overwrite",
+                "--filename=slider-folders.toml",
+                "--title=Export move folders",
+            ],
+        };
+        std::process::Command::new("zenity")
+            .arg("--file-selection")
+            .args(args)
+            .output()?
+    };
     // A cancelled dialog exits with an error and prints nothing on stdout.
     Ok(String::from_utf8_lossy(&out.stdout)
         .lines()

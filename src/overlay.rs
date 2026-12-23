@@ -57,19 +57,36 @@ fn underlined(label: &menu::Label) -> String {
     )
 }
 
-pub fn menu(state: &MoveMenu, root: &[MenuNode], layout: &Layout) -> String {
+/// The move menu, also while it is edited. `header` is the text above the
+/// columns; `typing` marks its last line as a text field.
+pub fn menu(
+    state: &MoveMenu,
+    root: &[MenuNode],
+    layout: &Layout,
+    header: &[String],
+    typing: bool,
+) -> String {
     let fs = layout.font_size;
     let pad = fs * 0.7;
     let mut ev = Vec::new();
     let h = layout.header;
     ev.push(rect(h, PANEL, 0x30));
-    ev.push(text(
-        h.x + pad,
-        h.y + h.h / 2.0,
-        fs * 0.8,
-        DIM,
-        &escape(menu::HEADER),
-    ));
+    let line_h = h.h / header.len().max(1) as f64;
+    for (i, line) in header.iter().enumerate() {
+        let y = h.y + line_h * i as f64;
+        let last = i > 0 && i + 1 == header.len();
+        if last && typing {
+            ev.push(rect(menu::Rect { y, h: line_h, ..h }, ACCENT, 0x00));
+        }
+        let color = if last { WHITE } else { DIM };
+        ev.push(text(
+            h.x + pad,
+            y + line_h / 2.0,
+            fs * 0.8,
+            color,
+            &escape(line),
+        ));
+    }
     for c in &layout.columns {
         ev.push(rect(*c, PANEL, 0x30));
     }

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::RawNode;
 use crate::sources::Source;
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -24,6 +25,10 @@ pub struct State {
     /// The folders to play (edited in the sources panel). `None` before the
     /// first save, when the config's old `[[source]]` list is taken instead.
     pub sources: Option<Vec<Source>>,
+    /// The move menu, once it was edited in the app. `None` before that, when
+    /// the config's `[[move]]` entries are used.
+    #[serde(rename = "move")]
+    pub moves: Option<Vec<RawNode>>,
 }
 
 /// `config.toml` → `config.state.toml`.
@@ -80,6 +85,15 @@ mod tests {
                     subfolders: false,
                 },
             ]),
+            moves: Some(vec![RawNode {
+                name: "[L]ater".into(),
+                path: None,
+                items: Some(vec![RawNode {
+                    name: "A".into(),
+                    path: Some("~/A".into()),
+                    items: None,
+                }]),
+            }]),
             ..State::default()
         };
         save(&p, &s).unwrap();
