@@ -9,6 +9,7 @@ shuffle = false
 autoplay = true
 fullscreen = false
 # Don't show files that already sit in a move target inside a source scanned with subfolders.
+# The folders panel (O, then E) switches it; the choice is remembered.
 exclude_move_targets = true
 # Font for the menu and messages, e.g. "Helvetica Neue". Empty: mpv's default.
 font = ""

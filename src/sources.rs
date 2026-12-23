@@ -33,12 +33,17 @@ pub enum Row {
     Sub { source: usize, sub: usize },
     /// The shuffle switch at the bottom.
     Shuffle,
+    /// The "exclude move targets" switch below it.
+    Exclude,
 }
+
+/// The switch rows below the folders: shuffle and exclude move targets.
+const SWITCHES: usize = 2;
 
 /// Folders listed per unfolded source, at most; deeper trees are cut.
 const TREE_LIMIT: usize = 2000;
 
-pub const HEADER: &str = "Sources   ↑↓ · + − subfolders · A add · ⌫ remove · Esc close";
+pub const HEADER: &str = "Sources   ↑↓ · Enter subfolders · A add · ⌫ remove · Esc close";
 pub const EMPTY: &str = "No folders yet: A adds one, or drop folders here";
 
 /// What the panel shows besides the sources themselves: whether each has
@@ -86,7 +91,7 @@ impl Panel {
         }
     }
 
-    /// Every row, top to bottom; the shuffle switch is always last.
+    /// Every row, top to bottom; the two switches are always last.
     pub fn rows(&self, sources: &[Source]) -> Vec<Row> {
         let mut rows = Vec::new();
         for (i, s) in sources.iter().enumerate() {
@@ -95,6 +100,7 @@ impl Panel {
             rows.extend((0..tree.len()).map(|sub| Row::Sub { source: i, sub }));
         }
         rows.push(Row::Shuffle);
+        rows.push(Row::Exclude);
         rows
     }
 
@@ -132,8 +138,8 @@ impl Panel {
     }
 
     /// Places the panel in the bottom-left corner, its lower edge at `bottom`.
-    /// Folder rows scroll, so that the cursor stays in view; the shuffle
-    /// switch stays at the bottom.
+    /// Folder rows scroll, so that the cursor stays in view; the switches
+    /// stay at the bottom.
     pub fn layout(&mut self, sources: &[Source], font_size: f64, bottom: f64) -> PanelLayout {
         let pad = font_size * 0.7;
         let row_h = font_size * 1.6;
@@ -143,10 +149,10 @@ impl Panel {
         let sign = font_size * 1.1;
 
         let rows = self.rows(sources);
-        let folder_rows = rows.len() - 1;
+        let folder_rows = rows.len() - SWITCHES;
         // Room for the folder rows: from the top margin down to `bottom`, less
-        // the header, the shuffle row and the padding.
-        let room = bottom - margin - row_h - gap - row_h - pad * 2.0;
+        // the header, the switch rows and the padding.
+        let room = bottom - margin - row_h - gap - row_h * SWITCHES as f64 - pad * 2.0;
         let fit = ((room / row_h).floor() as usize).max(3);
         let visible = folder_rows.min(fit);
         if std::mem::take(&mut self.follow) && self.cursor < folder_rows {
@@ -171,6 +177,7 @@ impl Panel {
                         + text_width(&tree[sub].name, font_size)
                 }
                 Row::Shuffle => text_width("Shuffle   off", font_size),
+                Row::Exclude => text_width("Exclude move targets   off", font_size),
             };
             width = width.max(text + pad * 2.0);
         }
@@ -178,7 +185,7 @@ impl Panel {
         // The header and the list share one width.
         let width = width.max(text_width(HEADER, font_size * 0.8) + pad * 2.0);
         let list_rows = visible.max(1);
-        let body_h = row_h * (list_rows + 1) as f64 + pad * 2.0;
+        let body_h = row_h * (list_rows + SWITCHES) as f64 + pad * 2.0;
         let top = bottom - body_h;
         let header = Rect {
             x: margin,
@@ -199,20 +206,22 @@ impl Panel {
                 rows[i], i, margin, y, width, row_h, pad, sign, indent, self, sources,
             ));
         }
-        let shuffle_y = top + pad * 1.5 + row_h * list_rows as f64;
-        out.push(placed(
-            Row::Shuffle,
-            rows.len() - 1,
-            margin,
-            shuffle_y,
-            width,
-            row_h,
-            pad,
-            sign,
-            indent,
-            self,
-            sources,
-        ));
+        for (k, row) in [Row::Shuffle, Row::Exclude].into_iter().enumerate() {
+            let y = top + pad * 1.5 + row_h * (list_rows + k) as f64;
+            out.push(placed(
+                row,
+                folder_rows + k,
+                margin,
+                y,
+                width,
+                row_h,
+                pad,
+                sign,
+                indent,
+                self,
+                sources,
+            ));
+        }
         PanelLayout {
             font_size,
             header,
@@ -225,7 +234,7 @@ impl Panel {
 
     /// Scrolls the folder rows by `delta` rows, as the mouse wheel does.
     pub fn scroll_by(&mut self, sources: &[Source], delta: isize) {
-        let folder_rows = self.rows(sources).len() - 1;
+        let folder_rows = self.rows(sources).len() - SWITCHES;
         self.scroll = (self.scroll as isize + delta).clamp(0, folder_rows as isize) as usize;
     }
 }
@@ -259,7 +268,7 @@ fn placed(
             let (tree, _) = panel.tree(&sources[source]);
             x + pad + sign + sign * 0.3 + indent * (tree[sub].depth + 1) as f64
         }
-        Row::Shuffle => x + pad,
+        Row::Shuffle | Row::Exclude => x + pad,
     };
     PlacedRow {
         row,
@@ -401,15 +410,16 @@ mod tests {
                 Row::Sub { source: 0, sub: 0 },
                 Row::Sub { source: 0, sub: 1 },
                 Row::Source(1),
-                Row::Shuffle
+                Row::Shuffle,
+                Row::Exclude
             ]
         );
         // A folded source hides its tree even if one is cached.
         let folded = vec![src("/a", false), src("/b", false)];
-        assert_eq!(p.rows(&folded).len(), 3);
+        assert_eq!(p.rows(&folded).len(), 4);
         p.select_source(&sources, 1);
         assert_eq!(p.cursor, 3);
-        p.step(&sources, 2);
+        p.step(&sources, 3);
         assert_eq!(p.cursor, 0);
     }
 
@@ -424,7 +434,7 @@ mod tests {
         let l = p.layout(&sources, 10.0, 200.0);
         let shown: Vec<usize> = l.rows.iter().map(|r| r.index).collect();
         assert!(shown.contains(&40));
-        assert_eq!(*shown.last().unwrap(), 50); // the shuffle row
+        assert_eq!(shown[shown.len() - 2..], [50, 51]); // the switch rows
         assert!(l.more_above && l.more_below);
     }
 

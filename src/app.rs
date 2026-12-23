@@ -22,7 +22,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
-use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
+use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
 use winit::raw_window_handle::HasWindowHandle;
 use winit::window::{Fullscreen, Window, WindowId};
 
@@ -45,8 +45,11 @@ pub struct Settings {
     /// saved, and `kept_sources` (the saved list) is written back as it was.
     pub save_sources: bool,
     pub kept_sources: Option<Vec<Source>>,
-    /// Folders left out of every scan (move targets).
+    /// Folders left out of every scan: the move targets while
+    /// `exclude_targets` is on, else none.
     pub skip: HashSet<PathBuf>,
+    pub move_targets: HashSet<PathBuf>,
+    pub exclude_targets: bool,
     pub menu: Vec<MenuNode>,
     pub photo_duration: f64,
     pub shuffle: bool,
@@ -409,6 +412,7 @@ impl App {
         let state = State {
             autoplay: Some(!self.paused),
             shuffle: Some(self.shuffled),
+            exclude_move_targets: Some(self.settings.exclude_targets),
             photo_duration: Some(self.duration),
             fullscreen: Some(self.fullscreen),
             show_info: Some(self.show_info),
@@ -563,8 +567,13 @@ impl App {
             bottom -= fs * 0.85 * 1.6 + fs * 0.3;
         }
         let layout = self.panel.layout(&self.settings.sources, fs, bottom);
-        let ass =
-            overlay::sources_panel(&self.panel, &self.settings.sources, &layout, self.shuffled);
+        let ass = overlay::sources_panel(
+            &self.panel,
+            &self.settings.sources,
+            &layout,
+            self.shuffled,
+            self.settings.exclude_targets,
+        );
         self.panel_layout = Some(layout);
         self.overlay(OVERLAY_PANEL, Some(&ass));
     }
@@ -642,6 +651,30 @@ impl App {
             false,
         );
         self.draw_status();
+        self.draw_panel();
+    }
+
+    /// Takes move targets out of the slideshow, or lets them play again.
+    fn toggle_exclude_targets(&mut self) {
+        let on = !self.settings.exclude_targets;
+        self.settings.exclude_targets = on;
+        self.settings.skip = if on {
+            self.settings.move_targets.clone()
+        } else {
+            HashSet::new()
+        };
+        self.panel
+            .refresh(&self.settings.sources, &self.settings.skip);
+        self.panel.clamp(&self.settings.sources);
+        self.sources_dirty = true;
+        self.notify(
+            if on {
+                "Move targets left out"
+            } else {
+                "Move targets play too"
+            },
+            false,
+        );
         self.draw_panel();
     }
 
@@ -724,20 +757,13 @@ impl App {
         self.draw_panel();
     }
 
-    /// The source the cursor is on, or whose subfolder it is on.
-    fn source_at_cursor(&self) -> Option<usize> {
-        match self.panel.row_at_cursor(&self.settings.sources) {
-            Row::Source(i) | Row::Sub { source: i, .. } => Some(i),
-            Row::Shuffle => None,
-        }
-    }
-
     /// Enter on a row: fold or unfold a source, or switch shuffle.
     fn activate_row(&mut self) {
         match self.panel.row_at_cursor(&self.settings.sources) {
             Row::Source(i) => self.set_subfolders(i, !self.settings.sources[i].subfolders),
             Row::Sub { source, .. } => self.set_subfolders(source, false),
             Row::Shuffle => self.toggle_shuffle(),
+            Row::Exclude => self.toggle_exclude_targets(),
         }
     }
 
@@ -978,6 +1004,7 @@ impl App {
         let PhysicalKey::Code(code) = event.physical_key else {
             return;
         };
+        let code = plus_minus(&event.logical_key).unwrap_or(code);
         self.handle_key(el, code, event.repeat);
         self.save_state();
     }
@@ -1035,19 +1062,8 @@ impl App {
                     return self.draw_panel();
                 }
                 KeyCode::Enter | KeyCode::NumpadEnter => return self.activate_row(),
-                KeyCode::Equal | KeyCode::NumpadAdd => {
-                    if let Some(i) = self.source_at_cursor() {
-                        self.set_subfolders(i, true);
-                    }
-                    return;
-                }
-                KeyCode::Minus | KeyCode::NumpadSubtract => {
-                    if let Some(i) = self.source_at_cursor() {
-                        self.set_subfolders(i, false);
-                    }
-                    return;
-                }
                 KeyCode::KeyA => return self.pick_folders(),
+                KeyCode::KeyE => return self.toggle_exclude_targets(),
                 KeyCode::Backspace | KeyCode::Delete => return self.remove_at_cursor(),
                 // Other keys (S, D, I, F, M, Q…) work as they do outside the panel.
                 _ => {}
@@ -1163,10 +1179,10 @@ impl App {
                 }
                 Some(Hit::Row(i)) => {
                     self.panel.cursor = i;
-                    if self.panel.row_at_cursor(&self.settings.sources) == Row::Shuffle {
-                        self.toggle_shuffle();
-                    } else {
-                        self.draw_panel();
+                    match self.panel.row_at_cursor(&self.settings.sources) {
+                        Row::Shuffle => self.toggle_shuffle(),
+                        Row::Exclude => self.toggle_exclude_targets(),
+                        _ => self.draw_panel(),
                     }
                 }
                 None => {}
@@ -1272,6 +1288,19 @@ impl App {
             Step::Quit => el.exit(),
             Step::Wait(_) => {}
         }
+    }
+}
+
+/// The key that typed + or −, read from the character, so it works on any
+/// layout (on Dvorak, = and − are not on the US = and − keys).
+fn plus_minus(key: &Key) -> Option<KeyCode> {
+    let Key::Character(s) = key else {
+        return None;
+    };
+    match s.as_str() {
+        "+" | "=" => Some(KeyCode::Equal),
+        "-" | "_" | "−" => Some(KeyCode::Minus),
+        _ => None,
     }
 }
 

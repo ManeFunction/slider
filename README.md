@@ -63,15 +63,17 @@ Keys are matched by position, so the menu works with the Russian layout on.
 
 **O** lists the folders the slideshow plays from, with the shuffle switch at
 the bottom. A folder that has subfolders shows a **[+]** box: its subfolders
-are left out. Click the box (or press **+** or Enter) and it turns to **[−]**:
+are left out. Click the box (or press **Enter**) and it turns to **[−]**:
 the folder unfolds into its whole subfolder tree, and all of those subfolders
-play too. **−** (or a click on [−]) folds it again. Hidden folders and move
-targets are never taken in.
+play too. **Enter** (or a click on [−]) folds it again. Hidden folders are
+never taken in, and neither are move targets while `exclude_move_targets` is on.
 
 ↑ ↓ (or the mouse) pick a row, **A** opens the folder dialog, dropping
 folders onto the window adds them too, **Backspace** removes the folder from
 the list (the files stay on disk), **S** or a click on the switch turns shuffle
-on and off, and **Esc** or **O** closes the panel. Every change applies at once;
+on and off, **E** or a click on the switch below it turns *Exclude move targets*
+on and off (it starts from `exclude_move_targets` in the config and is then
+remembered), and **Esc** or **O** closes the panel. Every change applies at once;
 the file on screen keeps playing if it is still in the slideshow.
 
 ## Config

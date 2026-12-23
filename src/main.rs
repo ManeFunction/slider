@@ -52,10 +52,10 @@ Keys:
 In the move menu: number or underlined letter picks an entry; ↑ ↓ and Enter,
 or the mouse, work too; Backspace goes up a level; Esc closes the menu.
 
-In the folders panel: ↑ ↓ pick a folder; + or a click on [+] takes in its
-subfolders and shows them, − or [−] leaves them out again; A adds a folder
+In the folders panel: ↑ ↓ pick a folder; Enter or a click on [+] takes in its
+subfolders and shows them, Enter or [−] leaves them out again; A adds a folder
 (or drop folders onto the window); Backspace removes one from the list;
-S switches shuffle; Esc closes the panel.";
+S switches shuffle; E switches Exclude move targets; Esc closes the panel.";
 
 struct Args {
     folders: Vec<PathBuf>,
@@ -180,12 +180,17 @@ fn main() -> ExitCode {
         saved
     };
 
-    let mut skip = HashSet::new();
-    if cfg.exclude_move_targets {
-        let mut targets = Vec::new();
-        config::move_targets(&menu, &mut targets);
-        skip.extend(targets);
-    }
+    let mut targets = Vec::new();
+    config::move_targets(&menu, &mut targets);
+    let move_targets: HashSet<PathBuf> = targets.into_iter().collect();
+    let exclude_targets = saved
+        .exclude_move_targets
+        .unwrap_or(cfg.exclude_move_targets);
+    let skip = if exclude_targets {
+        move_targets.clone()
+    } else {
+        HashSet::new()
+    };
     let mut errors = Vec::new();
     let library = library::Library::scan(&source_list, &skip, &mut errors);
     for e in &errors {
@@ -201,6 +206,8 @@ fn main() -> ExitCode {
         save_sources,
         kept_sources,
         skip,
+        move_targets,
+        exclude_targets,
         menu,
         photo_duration: args
             .duration

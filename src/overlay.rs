@@ -111,6 +111,7 @@ pub fn sources_panel(
     list: &[Source],
     layout: &PanelLayout,
     shuffle: bool,
+    exclude: bool,
 ) -> String {
     let fs = layout.font_size;
     let pad = fs * 0.7;
@@ -180,6 +181,16 @@ pub fn sources_panel(
                 }
                 ev.push(text(r.text_x, mid, fs * 0.9, DIM, &body));
             }
+            Row::Exclude => {
+                let state = if exclude { "on" } else { "off" };
+                ev.push(text(
+                    r.text_x,
+                    mid,
+                    fs,
+                    WHITE,
+                    &format!("{{\\u1}}E{{\\u0}}xclude move targets   {{\\1c{DIM}}}{state}"),
+                ));
+            }
             Row::Shuffle => {
                 let state = if shuffle { "on" } else { "off" };
                 ev.push(text(
@@ -197,7 +208,7 @@ pub fn sources_panel(
         ev.push(text(arrow_x, b.y + pad, fs * 0.8, DIM, "▲"));
     }
     if layout.more_below
-        && let Some(last) = layout.rows.iter().rev().nth(1)
+        && let Some(last) = layout.rows.iter().rev().nth(2)
     {
         ev.push(text(
             arrow_x,

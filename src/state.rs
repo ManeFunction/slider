@@ -12,6 +12,7 @@ use crate::sources::Source;
 pub struct State {
     pub autoplay: Option<bool>,
     pub shuffle: Option<bool>,
+    pub exclude_move_targets: Option<bool>,
     pub photo_duration: Option<f64>,
     pub fullscreen: Option<bool>,
     pub show_info: Option<bool>,
