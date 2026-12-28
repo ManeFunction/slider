@@ -11,6 +11,15 @@ const OPEN: &str = "&H4A4440&";
 const ACCENT: &str = "&HD06A2B&";
 const ERROR: &str = "&H3B3BD9&";
 
+/// The font of text fields.
+const MONO: &str = if cfg!(target_os = "macos") {
+    "Menlo"
+} else if cfg!(windows) {
+    "Consolas"
+} else {
+    "monospace"
+};
+
 /// Escapes text so libass shows it as is.
 pub fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -57,14 +66,64 @@ fn underlined(label: &menu::Label) -> String {
     )
 }
 
+/// The caret of a text field: a block over the character at `at`, as in a
+/// terminal. It blinks, so `on` says whether it shows now.
+#[derive(Debug, Clone, Copy)]
+pub struct Caret {
+    pub at: usize,
+    pub on: bool,
+}
+
+/// A line of a text field on an `ACCENT` background, with its caret.
+/// The font isn't measured, so libass itself finds the place of the block: a
+/// wide block follows the invisible text before the caret, and the background
+/// covers what goes past the character. The last character of `line` is a
+/// space, the room for the caret at the end of the text.
+fn field(x: f64, r: menu::Rect, size: f64, line: &str, caret: Caret) -> String {
+    let y = r.y + r.h / 2.0;
+    let chars: Vec<char> = line.chars().collect();
+    let at = caret.at.min(chars.len().saturating_sub(1));
+    let part = |chars: &[char]| escape(&chars.iter().collect::<String>());
+    // \q2 keeps the wide blocks from wrapping the line.
+    let whole = |body: &str| text(x, y, size, WHITE, &format!("{{\\q2\\fn{MONO}}}{body}"));
+    if !caret.on {
+        return whole(&escape(line));
+    }
+    let w = size * 2.0;
+    let block = |before: &[char], color: &str| {
+        let body = format!(
+            "{{\\q2\\fn{MONO}\\clip({:.0},{:.0},{:.0},{:.0})\\1a&HFF&}}{}{{\\1c{color}\\1a&H00&\\p1}}m 0 0 l {w:.0} 0 {w:.0} {h:.0} 0 {h:.0}{{\\p0}}",
+            r.x,
+            y - size * 0.6,
+            r.x + r.w,
+            y + size * 0.6,
+            part(before),
+            h = size * 2.0,
+        );
+        text(x, y, size, WHITE, &body)
+    };
+    let after = (at + 1).min(chars.len());
+    [
+        block(&chars[..at], WHITE),
+        block(&chars[..after], ACCENT),
+        whole(&format!(
+            "{}{{\\1c{PANEL}}}{}{{\\1c{WHITE}}}{}",
+            part(&chars[..at]),
+            part(&chars[at..after]),
+            part(&chars[after..])
+        )),
+    ]
+    .join("\n")
+}
+
 /// The move menu, also while it is edited. `header` is the text above the
-/// columns; `typing` marks its last line as a text field.
+/// columns; with a `caret` its last line is a text field.
 pub fn menu(
     state: &MoveMenu,
     root: &[MenuNode],
     layout: &Layout,
     header: &[String],
-    typing: bool,
+    caret: Option<Caret>,
 ) -> String {
     let fs = layout.font_size;
     let pad = fs * 0.7;
@@ -75,8 +134,11 @@ pub fn menu(
     for (i, line) in header.iter().enumerate() {
         let y = h.y + line_h * i as f64;
         let last = i > 0 && i + 1 == header.len();
-        if last && typing {
-            ev.push(rect(menu::Rect { y, h: line_h, ..h }, ACCENT, 0x00));
+        if last && let Some(caret) = caret {
+            let r = menu::Rect { y, h: line_h, ..h };
+            ev.push(rect(r, ACCENT, 0x00));
+            ev.push(field(h.x + pad, r, fs * 0.8, line, caret));
+            continue;
         }
         let color = if last { WHITE } else { DIM };
         ev.push(text(

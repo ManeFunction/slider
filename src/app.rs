@@ -33,7 +33,7 @@ use crate::heif::{self, HeifProtocol};
 use crate::keys;
 use crate::library::Library;
 use crate::menu::{self, Choice, Layout, MenuNode, MoveMenu};
-use crate::overlay;
+use crate::overlay::{self, Caret};
 use crate::selftest::{Script, Step};
 use crate::sources::{self, Hit, Panel, PanelLayout, Row, Source};
 use crate::state::{self, State};
@@ -90,11 +90,18 @@ const OVERLAY_COUNTER: &str = "6";
 const TOAST_TIME: Duration = Duration::from_millis(1800);
 const ERROR_TIME: Duration = Duration::from_secs(6);
 const CURSOR_IDLE: Duration = Duration::from_secs(2);
+const CARET_BLINK: Duration = Duration::from_millis(530);
 
 struct Gl {
     window: Window,
     surface: Surface<WindowSurface>,
     context: PossiblyCurrentContext,
+}
+
+/// The blinking caret of the name field.
+struct Blink {
+    on: bool,
+    next_at: Instant,
 }
 
 struct Toast {
@@ -115,6 +122,8 @@ pub struct App {
     /// The move folder editor is open (never together with the menu).
     editing: bool,
     editor: Editor,
+    /// Set while a name is typed; `None` makes the next draw start it anew.
+    blink: Option<Blink>,
     /// Where the menu or the editor is on screen.
     layout: Option<Layout>,
     panel_open: bool,
@@ -165,6 +174,7 @@ impl App {
             menu: MoveMenu::default(),
             editing: false,
             editor: Editor::default(),
+            blink: None,
             layout: None,
             panel_open: false,
             panel: Panel::default(),
@@ -469,19 +479,34 @@ impl App {
     }
 
     fn draw_menu(&mut self) {
+        let caret = match &self.editor.field {
+            Some(f) => {
+                let blink = self.blink.get_or_insert_with(|| Blink {
+                    on: true,
+                    next_at: Instant::now() + CARET_BLINK,
+                });
+                Some(Caret {
+                    at: f.caret_column(),
+                    on: blink.on,
+                })
+            }
+            None => {
+                self.blink = None;
+                None
+            }
+        };
         let root = &self.settings.menu;
-        let (nav, header, typing) = if self.editing {
-            let e = &self.editor;
-            (&e.nav, e.header(root), e.field.is_some())
+        let (nav, header) = if self.editing {
+            (&self.editor.nav, self.editor.header(root))
         } else if self.moving {
-            (&self.menu, vec![menu::HEADER.to_string()], false)
+            (&self.menu, vec![menu::HEADER.to_string()])
         } else {
             self.layout = None;
             self.overlay(OVERLAY_MENU, None);
             return;
         };
         let layout = nav.layout(root, self.font_size(), &header);
-        let ass = overlay::menu(nav, root, &layout, &header, typing);
+        let ass = overlay::menu(nav, root, &layout, &header, caret);
         self.layout = Some(layout);
         self.overlay(OVERLAY_MENU, Some(&ass));
     }
@@ -835,6 +860,8 @@ impl App {
             KeyCode::End | KeyCode::ArrowDown => field.end(),
             _ => field.insert(text.unwrap_or_default()),
         }
+        // The caret stays solid while keys are pressed.
+        self.blink = None;
         self.draw_menu();
     }
 
@@ -1660,6 +1687,11 @@ impl ApplicationHandler<UserEvent> for App {
             self.toast = None;
             self.draw_toast();
         }
+        if let Some(b) = self.blink.as_mut().filter(|b| b.next_at <= now) {
+            b.on = !b.on;
+            b.next_at = now + CARET_BLINK;
+            self.draw_menu();
+        }
         if self.cursor_hide_at.is_some_and(|t| t <= now) {
             if self.moving || self.editing || self.panel_open {
                 self.cursor_hide_at = None;
@@ -1670,6 +1702,7 @@ impl ApplicationHandler<UserEvent> for App {
         let next = [
             self.toast.as_ref().map(|t| t.until),
             self.cursor_hide_at,
+            self.blink.as_ref().map(|b| b.next_at),
             self.script.as_ref().map(|s| s.next_at),
         ]
         .into_iter()

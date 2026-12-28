@@ -72,6 +72,18 @@ impl Field {
     pub fn end(&mut self) {
         self.caret = self.text.len();
     }
+
+    fn prompt(&self) -> &'static str {
+        match self.purpose {
+            Purpose::Rename => "Name: ",
+            Purpose::NewCategory => "New category: ",
+        }
+    }
+
+    /// The character of the header's last line that the caret stands on.
+    pub fn caret_column(&self) -> usize {
+        self.prompt().chars().count() + self.caret
+    }
 }
 
 /// The tree and the place in it before a change.
@@ -274,19 +286,11 @@ impl Editor {
     pub fn header(&self, root: &[MenuNode]) -> Vec<String> {
         let title = "Edit move folders   ↑↓ · Enter open / rename · Cmd/Ctrl+Z undo · Esc back";
         if let Some(f) = &self.field {
-            let (before, after) = f.text.split_at(f.caret);
-            let what = match f.purpose {
-                Purpose::Rename => "Name",
-                Purpose::NewCategory => "New category",
-            };
             return vec![
                 title.into(),
                 "Brackets mark the hotkey letter: [F]orest · Enter save · Esc cancel".into(),
-                format!(
-                    "{what}: {}|{}",
-                    before.iter().collect::<String>(),
-                    after.iter().collect::<String>()
-                ),
+                // The space at the end is room for the caret.
+                format!("{}{} ", f.prompt(), f.text.iter().collect::<String>()),
             ];
         }
         let detail = match self.highlighted(root).map(|n| &n.kind) {
@@ -420,5 +424,20 @@ mod tests {
         f.end();
         f.backspace();
         assert_eq!(f.text.iter().collect::<String>(), "[Л]");
+    }
+
+    #[test]
+    fn the_caret_stands_on_the_next_letter() {
+        let mut e = Editor::default();
+        e.start_category();
+        let f = e.field.as_mut().unwrap();
+        f.insert("Лес");
+        f.left();
+        let at = f.caret_column();
+        let line = e.header(&[]).pop().unwrap();
+        assert_eq!(line.chars().nth(at), Some('с'));
+        e.field.as_mut().unwrap().end();
+        let at = e.field.as_ref().unwrap().caret_column();
+        assert_eq!(at + 1, line.chars().count());
     }
 }
