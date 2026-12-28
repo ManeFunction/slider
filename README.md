@@ -1,5 +1,8 @@
 # Slider
 
+> [!NOTE]
+> This project is in active development stage and do not have any official releases yet!
+
 A small and fast slideshow for photos and videos that also lets you sort them into folders while you watch.
 
 - It plays photos and videos from several folders as one pool, in order or shuffled.
