@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use winit::keyboard::KeyCode;
 
 use crate::files;
-use crate::hints::{self, Line, Placed};
+use crate::hints::{self, Line, Measure, Placed};
 use crate::menu::{Rect, text_width};
 
 /// A folder the slideshow plays from.
@@ -50,9 +50,9 @@ const TREE_LIMIT: usize = 2000;
 pub fn header() -> Line {
     vec![
         hints::plain("Sources   ↑↓ · Enter subfolders"),
-        hints::button("A add", KeyCode::KeyA),
+        hints::button("[A]dd", KeyCode::KeyA),
         hints::button("⌫ remove", KeyCode::Backspace),
-        hints::button("Esc close", KeyCode::Escape),
+        hints::close_button(),
     ]
 }
 pub const EMPTY: &str = "No folders yet: A adds one, or drop folders here";
@@ -151,7 +151,13 @@ impl Panel {
     /// Places the panel in the bottom-left corner, its lower edge at `bottom`.
     /// Folder rows scroll, so that the cursor stays in view; the switches
     /// stay at the bottom.
-    pub fn layout(&mut self, sources: &[Source], font_size: f64, bottom: f64) -> PanelLayout {
+    pub fn layout(
+        &mut self,
+        sources: &[Source],
+        font_size: f64,
+        bottom: f64,
+        measure: Measure,
+    ) -> PanelLayout {
         let pad = font_size * 0.7;
         let row_h = font_size * 1.6;
         let margin = font_size;
@@ -194,7 +200,7 @@ impl Panel {
         }
 
         // The header and the list share one width.
-        let width = width.max(hints::width(&header(), font_size * 0.8) + pad * 2.0);
+        let width = width.max(hints::width(&header(), font_size * 0.8, measure) + pad * 2.0);
         let list_rows = visible.max(1);
         let body_h = row_h * (list_rows + SWITCHES) as f64 + pad * 2.0;
         let top = bottom - body_h;
@@ -210,6 +216,7 @@ impl Panel {
             header.y,
             row_h,
             font_size * 0.8,
+            measure,
         );
         let body = Rect {
             x: margin,
@@ -451,7 +458,7 @@ mod tests {
             ..Panel::default()
         };
         p.reveal();
-        let l = p.layout(&sources, 10.0, 200.0);
+        let l = p.layout(&sources, 10.0, 200.0, &text_width);
         let shown: Vec<usize> = l.rows.iter().map(|r| r.index).collect();
         assert!(shown.contains(&40));
         assert_eq!(shown[shown.len() - 2..], [50, 51]); // the switch rows

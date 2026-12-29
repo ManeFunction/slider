@@ -18,6 +18,7 @@ pub struct State {
     pub fullscreen: Option<bool>,
     pub show_info: Option<bool>,
     pub show_counter: Option<bool>,
+    pub show_path: Option<bool>,
     /// The file on screen when the app was closed.
     pub last_file: Option<PathBuf>,
     /// Its place in the plain order, used when the file is gone.

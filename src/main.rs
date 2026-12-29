@@ -9,6 +9,7 @@ mod hints;
 mod imageio;
 mod keys;
 mod library;
+mod measure;
 mod menu;
 mod menubar;
 mod overlay;
@@ -29,7 +30,8 @@ Usage: slider [options] [folder...]
 
 Folders given here are played instead of the saved ones, for this run only.
 The app remembers the folders, autoplay, shuffle, photo time, full screen,
-the info line and the file on screen, and picks up there next time.
+the info line, the photo number and path, and the file on screen, and picks up
+there next time.
 
 Options:
   -r, --subfolders     also play files from subfolders of the folders given here
@@ -47,16 +49,18 @@ Keys:
   O              folders panel          S      shuffle on/off
   M              move menu              Shift+M  edit the move folders
   ↑ ↓, + −       photo time ±1 s        I      file info
+  N              photo number on/off    P      photo path on/off
   F              full screen            Q      quit
   D, Delete      move the file to the Trash (in the menu too, unless an entry
                  there uses D; Cmd/Ctrl+Backspace always works)
   Cmd/Ctrl+Z     undo the last move or deletion
-On macOS the panels also open and close from Panels in the menu bar.
+On macOS the menu bar has these too: Open (the folders panel) in the app menu,
+Fullscreen under Window, the rest under Show.
 The key hints on the panels that look like buttons can be clicked.
 
 In the move menu: number or underlined letter picks an entry; ↑ ↓ and Enter,
-or the mouse, work too; Esc goes up a level, and closes the menu at the top
-level; Backspace only goes up.
+or the mouse, work too; ← → still change the file; Esc goes up a level, and
+closes the menu at the top level; Backspace only goes up.
 
 In the folders panel: ↑ ↓ pick a folder; Enter or a click on [+] takes in its
 subfolders and shows them, Enter or [−] leaves them out again; A adds a folder
@@ -64,9 +68,9 @@ subfolders and shows them, Enter or [−] leaves them out again; A adds a folder
 S switches shuffle; E switches Exclude move targets; Esc closes the panel.
 
 In the move folder editor: a click picks an entry, and one more opens a
-category; Enter opens a category or renames a folder; A adds
-folders (or drop them onto the window); C makes a category; R renames; P picks
-another folder for the entry; Shift+↑ ↓ reorders; Backspace removes the entry;
+category; → opens one too and ← goes back (Shift+← → change the file); Enter
+opens a category or renames a folder; A adds folders (or drop them onto the window);
+C makes a category; R renames; P picks another folder for the entry; Shift+↑ ↓ reorders; Backspace removes the entry;
 Cmd/Ctrl+Z undoes; I imports and E exports the menu; Esc goes back.";
 
 struct Args {
@@ -232,6 +236,7 @@ fn main() -> ExitCode {
         fullscreen: args.fullscreen || saved.fullscreen.unwrap_or(cfg.fullscreen),
         show_info: saved.show_info.unwrap_or(false),
         show_counter: saved.show_counter.unwrap_or(true),
+        show_path: saved.show_path.unwrap_or(false),
         font: cfg.font,
         state_path,
         resume: (saved.last_file, saved.last_index),

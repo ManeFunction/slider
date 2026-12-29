@@ -2,9 +2,7 @@
 
 use std::path::PathBuf;
 
-use winit::keyboard::KeyCode;
-
-use crate::hints::{self, Line, Placed};
+use crate::hints::{self, Line, Measure, Placed};
 use crate::keys;
 
 /// A menu name with an optional hotkey letter, written as `[F]orest`.
@@ -239,6 +237,19 @@ impl MoveMenu {
         self.choose(root, self.cursor)
     }
 
+    /// Opens the highlighted category. Returns false on anything else, so it
+    /// never moves a file.
+    pub fn open_highlighted(&mut self, root: &[MenuNode]) -> bool {
+        let on_category = self
+            .current(root)
+            .get(self.cursor)
+            .is_some_and(MenuNode::is_category);
+        if on_category {
+            self.choose_highlighted(root);
+        }
+        on_category
+    }
+
     pub fn choose_number(&mut self, root: &[MenuNode], n: u8) -> Choice {
         self.choose(root, index_of_number(n))
     }
@@ -322,10 +333,7 @@ impl Layout {
 
 /// The line above the move menu.
 pub fn header() -> Line {
-    vec![
-        hints::plain("Move to…   ↑↓ Enter"),
-        hints::button("Esc back", KeyCode::Escape),
-    ]
+    vec![hints::plain("Move to…   ↑↓ Enter"), hints::close_button()]
 }
 
 /// Rough text width: the OSD font isn't measured, so this errs wide.
@@ -336,7 +344,13 @@ pub fn text_width(text: &str, font_size: f64) -> f64 {
 impl MoveMenu {
     /// Places the header lines and one column per level in the top-left corner.
     /// Each column starts level with the item that opened it.
-    pub fn layout(&self, root: &[MenuNode], font_size: f64, lines: &[Line]) -> Layout {
+    pub fn layout(
+        &self,
+        root: &[MenuNode],
+        font_size: f64,
+        lines: &[Line],
+        measure: Measure,
+    ) -> Layout {
         let pad = font_size * 0.7;
         let row_h = font_size * 1.6;
         let margin = font_size;
@@ -346,7 +360,7 @@ impl MoveMenu {
 
         let header_w = lines
             .iter()
-            .map(|l| hints::width(l, font_size * 0.8))
+            .map(|l| hints::width(l, font_size * 0.8, measure))
             .fold(0.0, f64::max);
         let header = Rect {
             x: margin,
@@ -354,7 +368,7 @@ impl MoveMenu {
             w: header_w + pad * 2.0,
             h: row_h * lines.len() as f64,
         };
-        let hints = hints::place(lines, margin + pad, margin, row_h, font_size * 0.8);
+        let hints = hints::place(lines, margin + pad, margin, row_h, font_size * 0.8, measure);
 
         let mut columns = Vec::new();
         let mut rows = Vec::new();
@@ -505,6 +519,16 @@ mod tests {
     }
 
     #[test]
+    fn forward_opens_categories_and_never_picks_a_folder() {
+        let root = vec![cat("[C]at", vec![folder("[A]lpha")])];
+        let mut m = MoveMenu::default();
+        assert!(m.open_highlighted(&root));
+        assert_eq!(m.open, [0]);
+        assert!(!m.open_highlighted(&root));
+        assert_eq!(m.open, [0]);
+    }
+
+    #[test]
     fn arrows_wrap_and_click_jumps_levels() {
         let root = tree();
         let mut m = MoveMenu::default();
@@ -522,7 +546,7 @@ mod tests {
         let root = tree();
         let mut m = MoveMenu::default();
         m.choose_number(&root, 1);
-        let l = m.layout(&root, 20.0, &[header()]);
+        let l = m.layout(&root, 20.0, &[header()], &text_width);
         assert_eq!(l.columns.len(), 2);
         assert_eq!(l.rows.len(), 5);
         let second = l

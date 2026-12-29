@@ -1,13 +1,47 @@
-//! The "Panels" menu in the macOS menu bar, so every panel opens and closes
-//! with the mouse alone. Other systems have no menu bar to put it in.
+//! The app's entries in the macOS menu bar, so panels open and close with the
+//! mouse alone: Open in the app menu, full screen in "Window", the rest in the
+//! "Show" menu. Other systems have no menu bar to put them in.
 
-/// The panels, in the order the menu lists them.
+/// What the entries do, in the order the menus list them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub enum PanelKind {
+pub enum MenuCommand {
     Folders,
     Move,
     MoveEditor,
+    PhotoNumber,
+    PhotoPath,
+    Fullscreen,
+}
+
+#[cfg(target_os = "macos")]
+impl MenuCommand {
+    pub const ALL: [MenuCommand; 6] = [
+        MenuCommand::Folders,
+        MenuCommand::Move,
+        MenuCommand::MoveEditor,
+        MenuCommand::PhotoNumber,
+        MenuCommand::PhotoPath,
+        MenuCommand::Fullscreen,
+    ];
+
+    /// The title with its hotkey letter in brackets, which shows underlined.
+    fn title(self) -> &'static str {
+        match self {
+            MenuCommand::Folders => "[O]pen",
+            MenuCommand::Move => "[M]ove Menu",
+            MenuCommand::MoveEditor => "Edit Move Folders",
+            MenuCommand::PhotoNumber => "Photo [N]umber",
+            MenuCommand::PhotoPath => "Photo [P]ath",
+            MenuCommand::Fullscreen => "[F]ullscreen",
+        }
+    }
+
+    /// The letter pressed with Shift, for a key the title can't show. It
+    /// stands on the right side of the entry.
+    fn shift_key(self) -> Option<&'static str> {
+        (self == MenuCommand::MoveEditor).then_some("m")
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -16,23 +50,23 @@ pub use macos::MenuBar;
 #[cfg(target_os = "macos")]
 mod macos {
     use objc2::rc::Retained;
-    use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-    use objc2_app_kit::{
-        NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSMenu, NSMenuItem,
+    use objc2::runtime::ProtocolObject;
+    use objc2::{
+        AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
     };
-    use objc2_foundation::{NSObject, NSString, ns_string};
+    use objc2_app_kit::{
+        NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSEventModifierFlags, NSFont,
+        NSFontAttributeName, NSMenu, NSMenuDelegate, NSMenuItem, NSUnderlineStyleAttributeName,
+    };
+    use objc2_foundation::{
+        NSMutableAttributedString, NSNumber, NSObject, NSObjectProtocol, NSRange, NSString,
+        ns_string,
+    };
     use winit::event_loop::EventLoopProxy;
 
-    use super::PanelKind;
+    use super::MenuCommand;
     use crate::app::UserEvent;
-
-    /// The keys stand in the titles: as real key equivalents they would be
-    /// taken from the name field while the user types there.
-    const ITEMS: [(PanelKind, &str); 3] = [
-        (PanelKind::Folders, "Folders (O)"),
-        (PanelKind::Move, "Move Menu (M)"),
-        (PanelKind::MoveEditor, "Edit Move Folders (⇧M)"),
-    ];
+    use crate::menu::Label;
 
     define_class!(
         // SAFETY: NSObject has no subclassing requirements, and there is no Drop.
@@ -42,71 +76,102 @@ mod macos {
         struct Target;
 
         impl Target {
-            #[unsafe(method(pickPanel:))]
-            fn pick_panel(&self, item: &NSMenuItem) {
-                if let Some((kind, _)) = ITEMS.get(item.tag() as usize) {
-                    let _ = self.ivars().send_event(UserEvent::TogglePanel(*kind));
+            #[unsafe(method(pick:))]
+            fn pick(&self, item: &NSMenuItem) {
+                if let Some(command) = MenuCommand::ALL.get(item.tag() as usize) {
+                    let _ = self.ivars().send_event(UserEvent::Menu(*command));
                 }
+            }
+        }
+
+        unsafe impl NSObjectProtocol for Target {}
+        unsafe impl NSMenuDelegate for Target {
+            #[unsafe(method(menuWillOpen:))]
+            fn will_open(&self, menu: &NSMenu) {
+                show_keys(menu, true);
+            }
+
+            #[unsafe(method(menuDidClose:))]
+            fn did_close(&self, menu: &NSMenu) {
+                show_keys(menu, false);
             }
         }
     );
 
+    /// Entries have their keys only while the menu is open, to show them. The
+    /// window handles the keys: with the menu closed, AppKit would take them
+    /// from the name field while the user types there.
+    fn show_keys(menu: &NSMenu, on: bool) {
+        for (i, command) in MenuCommand::ALL.into_iter().enumerate() {
+            if let Some(key) = command.shift_key()
+                && let Some(item) = menu.itemWithTag(i as isize)
+            {
+                item.setKeyEquivalent(&NSString::from_str(if on { key } else { "" }));
+            }
+        }
+    }
+
     pub struct MenuBar {
-        menu: Retained<NSMenu>,
+        /// In the order of `MenuCommand::ALL`.
         items: Vec<Retained<NSMenuItem>>,
-        /// Menu items hold their target weakly, so it's kept here.
+        /// Menus and their items hold their target weakly, so it's kept here.
         _target: Retained<Target>,
-        open: Option<PanelKind>,
+        checked: [bool; MenuCommand::ALL.len()],
     }
 
     impl MenuBar {
-        /// Adds the menu to the bar winit made. `None` when there is no bar.
+        /// Adds the entries to the bar winit made. `None` when there is no bar.
         pub fn install(proxy: EventLoopProxy<UserEvent>) -> Option<Self> {
             let mtm = MainThreadMarker::new()?;
             let bar = NSApplication::sharedApplication(mtm).mainMenu()?;
+            let app_menu = bar.itemAtIndex(0)?.submenu()?;
             let target = Target::alloc(mtm).set_ivars(proxy);
             // SAFETY: NSObject's `init` has this signature.
             let target: Retained<Target> = unsafe { msg_send![super(target), init] };
-            let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("Panels"));
-            let items = ITEMS
-                .iter()
-                .enumerate()
-                .map(|(i, (_, title))| {
-                    // SAFETY: the target has `pickPanel:`, which takes the item.
-                    let item = unsafe {
-                        let item = NSMenuItem::initWithTitle_action_keyEquivalent(
-                            NSMenuItem::alloc(mtm),
-                            &NSString::from_str(title),
-                            Some(sel!(pickPanel:)),
-                            ns_string!(""),
-                        );
-                        item.setTarget(Some(&target));
-                        item
-                    };
-                    item.setTag(i as isize);
-                    menu.addItem(&item);
-                    item
-                })
-                .collect();
-            let holder = NSMenuItem::new(mtm);
-            holder.setSubmenu(Some(&menu));
-            bar.addItem(&holder);
+            let show = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("Show"));
+            show.setDelegate(Some(ProtocolObject::from_ref(&*target)));
+
+            let window = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("Window"));
+
+            let mut items = Vec::new();
+            for (i, command) in MenuCommand::ALL.into_iter().enumerate() {
+                let item = entry(mtm, command, &target);
+                item.setTag(i as isize);
+                match command {
+                    MenuCommand::Folders => {
+                        // At the top, above About.
+                        app_menu.insertItem_atIndex(&item, 0);
+                        app_menu.insertItem_atIndex(&NSMenuItem::separatorItem(mtm), 1);
+                    }
+                    MenuCommand::PhotoNumber => {
+                        show.addItem(&NSMenuItem::separatorItem(mtm));
+                        show.addItem(&item);
+                    }
+                    MenuCommand::Fullscreen => window.addItem(&item),
+                    _ => show.addItem(&item),
+                }
+                items.push(item);
+            }
+            for menu in [&show, &window] {
+                let holder = NSMenuItem::new(mtm);
+                holder.setSubmenu(Some(menu));
+                bar.addItem(&holder);
+            }
             Some(Self {
-                menu,
                 items,
                 _target: target,
-                open: None,
+                checked: [false; MenuCommand::ALL.len()],
             })
         }
 
-        /// Puts the checkmark on the open panel.
-        pub fn show_open(&mut self, open: Option<PanelKind>) {
-            if self.open == open {
+        /// Puts checkmarks on what shows now, in the order of `MenuCommand::ALL`.
+        pub fn show_checked(&mut self, checked: [bool; MenuCommand::ALL.len()]) {
+            if self.checked == checked {
                 return;
             }
-            self.open = open;
-            for (item, (kind, _)) in self.items.iter().zip(ITEMS) {
-                item.setState(if Some(kind) == open {
+            self.checked = checked;
+            for (item, on) in self.items.iter().zip(checked) {
+                item.setState(if on {
                     NSControlStateValueOn
                 } else {
                     NSControlStateValueOff
@@ -114,11 +179,55 @@ mod macos {
             }
         }
 
-        /// Picks the entry at `index` as a click does (for the self-test).
+        /// Picks an entry as a click does (for the self-test).
         pub fn pick(&self, index: usize) {
-            if index < self.items.len() {
-                self.menu.performActionForItemAtIndex(index as isize);
+            // SAFETY: `menu` is only read, on the main thread.
+            if let Some(item) = self.items.get(index)
+                && let Some(menu) = unsafe { item.menu() }
+            {
+                menu.performActionForItemAtIndex(menu.indexOfItem(item));
             }
         }
+    }
+
+    fn entry(mtm: MainThreadMarker, command: MenuCommand, target: &Target) -> Retained<NSMenuItem> {
+        let label = Label::parse(command.title());
+        let title = NSString::from_str(&label.text);
+        // SAFETY: the target has `pick:`, which takes the item.
+        let item = unsafe {
+            let item = NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &title,
+                Some(sel!(pick:)),
+                ns_string!(""),
+            );
+            item.setTarget(Some(target));
+            item
+        };
+        if command.shift_key().is_some() {
+            item.setKeyEquivalentModifierMask(NSEventModifierFlags::Shift);
+        }
+        if let Some(at) = label.underline {
+            let styled = NSMutableAttributedString::initWithString(
+                NSMutableAttributedString::alloc(),
+                &title,
+            );
+            // SAFETY: the attributes have the types AppKit wants, and the
+            // titles are ASCII, so the ranges are within the text.
+            unsafe {
+                styled.addAttribute_value_range(
+                    NSFontAttributeName,
+                    &NSFont::menuFontOfSize(0.0),
+                    NSRange::new(0, title.length()),
+                );
+                styled.addAttribute_value_range(
+                    NSUnderlineStyleAttributeName,
+                    &NSNumber::new_isize(1), // NSUnderlineStyleSingle
+                    NSRange::new(at, 1),
+                );
+            }
+            item.setAttributedTitle(Some(&styled));
+        }
+        item
     }
 }

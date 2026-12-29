@@ -29,8 +29,8 @@ pub enum Step {
     /// A file or folder dropped onto the window.
     Drop(PathBuf),
     Snap(String),
-    /// An entry of the Panels menu in the macOS menu bar, from 0.
-    Panel(usize),
+    /// One of the app's entries in the macOS menu bar, from 0 (`MenuCommand::ALL`).
+    Menu(usize),
     Quit,
 }
 
@@ -115,7 +115,7 @@ fn parse(token: &str) -> Option<Step> {
         "click" => point().map(|(x, y)| Step::Click(x, y))?,
         "snap" => Step::Snap(arg.to_string()),
         "drop" => Step::Drop(PathBuf::from(arg)),
-        "panel" => Step::Panel(arg.parse().ok()?),
+        "menu" => Step::Menu(arg.parse().ok()?),
         "quit" => Step::Quit,
         _ => return None,
     })

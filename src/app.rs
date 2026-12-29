@@ -33,11 +33,12 @@ use crate::heif::{self, HeifProtocol};
 use crate::hints::{self, Press};
 use crate::keys;
 use crate::library::Library;
+use crate::measure;
 use crate::menu::{self, Choice, Layout, MenuNode, MoveMenu};
 #[cfg(target_os = "macos")]
 use crate::menubar::MenuBar;
-use crate::menubar::PanelKind;
-use crate::overlay::{self, Caret};
+use crate::menubar::MenuCommand;
+use crate::overlay::{self, Caret, Labels};
 use crate::selftest::{Script, Step};
 use crate::sources::{self, Hit, Panel, PanelLayout, Row, Source};
 use crate::state::{self, State};
@@ -65,6 +66,7 @@ pub struct Settings {
     pub fullscreen: bool,
     pub show_info: bool,
     pub show_counter: bool,
+    pub show_path: bool,
     pub font: String,
     /// Where the session is saved.
     pub state_path: PathBuf,
@@ -82,9 +84,9 @@ pub enum UserEvent {
     Redraw,
     /// A file dialog closed (with no paths when cancelled).
     Picked(Dialog, std::io::Result<Vec<PathBuf>>),
-    /// A panel was picked in the menu bar.
+    /// An entry was picked in the menu bar.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    TogglePanel(PanelKind),
+    Menu(MenuCommand),
 }
 
 const OVERLAY_MENU: &str = "1";
@@ -93,6 +95,7 @@ const OVERLAY_TOAST: &str = "3";
 const OVERLAY_MESSAGE: &str = "4";
 const OVERLAY_PANEL: &str = "5";
 const OVERLAY_COUNTER: &str = "6";
+const OVERLAY_PATH: &str = "7";
 
 const TOAST_TIME: Duration = Duration::from_millis(1800);
 const ERROR_TIME: Duration = Duration::from_secs(6);
@@ -148,6 +151,7 @@ pub struct App {
     toast: Option<Toast>,
     show_info: bool,
     show_counter: bool,
+    show_path: bool,
     shuffled: bool,
     paused: bool,
     duration: f64,
@@ -175,6 +179,7 @@ impl App {
             fullscreen: settings.fullscreen,
             show_info: settings.show_info,
             show_counter: settings.show_counter,
+            show_path: settings.show_path,
             settings,
             proxy,
             gl: None,
@@ -451,6 +456,7 @@ impl App {
             fullscreen: Some(self.fullscreen),
             show_info: Some(self.show_info),
             show_counter: Some(self.show_counter),
+            show_path: Some(self.show_path),
             last_file: current,
             last_index,
             sources: if self.settings.save_sources {
@@ -519,7 +525,9 @@ impl App {
             self.overlay(OVERLAY_MENU, None);
             return;
         };
-        let layout = nav.layout(root, self.font_size(), &header);
+        let labels = self.labels();
+        let measure = |text: &str, fs: f64| labels.text_width(text, fs);
+        let layout = nav.layout(root, self.font_size(), &header, &measure);
         let hover = hints::hit(&layout.hints, self.pointer.x, self.pointer.y);
         let ass = overlay::menu(nav, root, &layout, &header, caret, hover);
         self.hover = hover;
@@ -530,17 +538,17 @@ impl App {
     fn draw_toast(&self) {
         match &self.toast {
             Some(t) => {
-                let ass = overlay::toast(&t.text, t.error, self.size().0, self.font_size());
+                let ass = self.labels().toast(&t.text, t.error);
                 self.overlay(OVERLAY_TOAST, Some(&ass));
             }
             None => self.overlay(OVERLAY_TOAST, None),
         }
     }
 
-    /// The info line and the counter, which both follow the file on screen.
+    /// The info line, the counter and the path, which follow the file on screen.
     fn draw_status(&self) {
         self.draw_info();
-        self.draw_counter();
+        self.draw_corner();
     }
 
     /// The file on screen, counted from 1, and the number of files.
@@ -563,25 +571,48 @@ impl App {
         (pos + 1, count)
     }
 
-    fn draw_counter(&self) {
-        let Some(mpv) = self.mpv.filter(|_| self.show_counter && !self.empty) else {
-            self.overlay(OVERLAY_COUNTER, None);
-            return;
-        };
-        let (pos, count) = self.position(mpv);
-        let (w, h) = self.size();
-        let line = format!("{pos} / {count}");
-        self.overlay(
-            OVERLAY_COUNTER,
-            Some(&overlay::counter(&line, w, h, self.font_size())),
-        );
+    fn labels(&self) -> Labels<impl Fn(&str) -> Option<f64> + use<>> {
+        let (mpv, size) = (self.mpv, self.size());
+        Labels {
+            size,
+            font_size: self.font_size(),
+            left_edge: move |ass: &str| measure::left_edge(mpv?, ass, size),
+        }
+    }
+
+    /// The bottom-right corner: the counter, and the file's path under it.
+    fn draw_corner(&self) {
+        let mpv = self.mpv.filter(|_| !self.empty);
+        let labels = self.labels();
+        let width = labels.size.0;
+        let path = mpv
+            .filter(|_| self.show_path)
+            .and_then(|m| m.get_property::<String>("path").ok())
+            .map(|p| {
+                let mut room = width - labels.font_size * 2.0;
+                if let Some(info) = self.info_line() {
+                    room -= labels.info_width(&info) + labels.font_size;
+                }
+                let path = heif::path_of(&p).display().to_string();
+                labels.corner(&path, 0, room)
+            });
+        let row = usize::from(path.is_some());
+        let counter = mpv.filter(|_| self.show_counter).map(|m| {
+            let (pos, count) = self.position(m);
+            labels.corner(&format!("{pos} / {count}"), row, width)
+        });
+        self.overlay(OVERLAY_PATH, path.as_deref());
+        self.overlay(OVERLAY_COUNTER, counter.as_deref());
     }
 
     fn draw_info(&self) {
-        let Some(mpv) = self.mpv.filter(|_| self.show_info) else {
-            self.overlay(OVERLAY_INFO, None);
-            return;
-        };
+        let ass = self.info_line().map(|line| self.labels().info(&line));
+        self.overlay(OVERLAY_INFO, ass.as_deref());
+    }
+
+    /// The text of the info line, when it shows.
+    fn info_line(&self) -> Option<String> {
+        let mpv = self.mpv.filter(|_| self.show_info)?;
         let (pos, count) = self.position(mpv);
         let name = mpv.get_property::<String>("filename").unwrap_or_default();
         let mode = if self.paused {
@@ -590,11 +621,7 @@ impl App {
             format!("auto {} s", fmt_secs(self.duration))
         };
         let shuffle = if self.shuffled { " · shuffle" } else { "" };
-        let line = format!("{pos} / {count} · {name} · {mode}{shuffle}");
-        self.overlay(
-            OVERLAY_INFO,
-            Some(&overlay::info(&line, self.size().1, self.font_size())),
-        );
+        Some(format!("{pos} / {count} · {name} · {mode}{shuffle}"))
     }
 
     fn draw_message(&self) {
@@ -619,12 +646,16 @@ impl App {
             return;
         }
         let (fs, h) = (self.font_size(), self.size().1);
-        // Bottom-left corner, above the info line when it shows.
+        // Bottom-left corner, above the info line and the path when they show.
         let mut bottom = h - fs;
-        if self.show_info {
+        if self.show_info || self.show_path {
             bottom -= fs * 0.85 * 1.6 + fs * 0.3;
         }
-        let layout = self.panel.layout(&self.settings.sources, fs, bottom);
+        let labels = self.labels();
+        let measure = |text: &str, fs: f64| labels.text_width(text, fs);
+        let layout = self
+            .panel
+            .layout(&self.settings.sources, fs, bottom, &measure);
         self.hover = hints::hit(&layout.hints, self.pointer.x, self.pointer.y);
         let ass = overlay::sources_panel(
             &self.panel,
@@ -776,22 +807,38 @@ impl App {
         self.draw_menu();
     }
 
-    fn open_panel_kind(&self) -> Option<PanelKind> {
-        if self.panel_open {
-            Some(PanelKind::Folders)
-        } else if self.editing {
-            Some(PanelKind::MoveEditor)
-        } else if self.moving {
-            Some(PanelKind::Move)
-        } else {
-            None
+    fn toggle_counter(&mut self) {
+        self.show_counter = !self.show_counter;
+        self.draw_corner();
+    }
+
+    fn toggle_path(&mut self) {
+        self.show_path = !self.show_path;
+        self.draw_corner();
+        self.draw_panel();
+    }
+
+    /// Whether what a menu bar entry shows is on screen.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn shows(&self, command: MenuCommand) -> bool {
+        match command {
+            MenuCommand::Folders => self.panel_open,
+            MenuCommand::Move => self.moving,
+            MenuCommand::MoveEditor => self.editing,
+            MenuCommand::PhotoNumber => self.show_counter,
+            MenuCommand::PhotoPath => self.show_path,
+            MenuCommand::Fullscreen => self.fullscreen,
         }
     }
 
-    /// Opens a panel in place of the one that shows, or closes it when it's
-    /// the one that shows.
-    fn toggle_panel(&mut self, kind: PanelKind) {
-        if self.editing {
+    /// Does what a menu bar entry says. A panel opens in place of the one that
+    /// shows, or closes when it's the one that shows.
+    fn menu_command(&mut self, command: MenuCommand) {
+        let is_panel = !matches!(
+            command,
+            MenuCommand::PhotoNumber | MenuCommand::PhotoPath | MenuCommand::Fullscreen
+        );
+        if is_panel && self.editing {
             if self.editor.field.is_some() {
                 return self.notify("Finish the name first", true);
             }
@@ -799,14 +846,18 @@ impl App {
                 return;
             }
         }
-        let close = self.open_panel_kind() == Some(kind);
-        match kind {
-            PanelKind::Folders if close => self.close_panel(),
-            PanelKind::Folders => self.open_panel(),
-            PanelKind::Move | PanelKind::MoveEditor if close => self.leave_move_mode(),
-            PanelKind::Move => self.enter_move_mode(),
-            PanelKind::MoveEditor => self.open_editor(),
+        let close = self.shows(command);
+        match command {
+            MenuCommand::Folders if close => self.close_panel(),
+            MenuCommand::Folders => self.open_panel(),
+            MenuCommand::Move | MenuCommand::MoveEditor if close => self.leave_move_mode(),
+            MenuCommand::Move => self.enter_move_mode(),
+            MenuCommand::MoveEditor => self.open_editor(),
+            MenuCommand::PhotoNumber => self.toggle_counter(),
+            MenuCommand::PhotoPath => self.toggle_path(),
+            MenuCommand::Fullscreen => self.toggle_fullscreen(),
         }
+        self.save_state();
     }
 
     // ── move folder editor ───────────────────────────────────────────────
@@ -853,6 +904,12 @@ impl App {
                 } else if self.editor.shift(root, delta) {
                     return self.menu_edited();
                 }
+            }
+            KeyCode::ArrowRight => {
+                self.editor.open_highlighted(root);
+            }
+            KeyCode::ArrowLeft => {
+                self.editor.nav.back();
             }
             KeyCode::Enter | KeyCode::NumpadEnter => {
                 if !self.editor.open_highlighted(root) {
@@ -1358,8 +1415,12 @@ impl App {
             return;
         }
 
+        // In the move folder editor ← → walk the levels, and with Shift they
+        // still change the file.
+        let walks = self.editing && !self.mods.shift_key();
         // Keys that work the same in both modes.
         match code {
+            KeyCode::ArrowRight | KeyCode::ArrowLeft if walks => {}
             KeyCode::Space => return self.toggle_autoplay(),
             KeyCode::ArrowRight => return self.command("playlist-next", &[]),
             KeyCode::ArrowLeft => return self.command("playlist-prev", &[]),
@@ -1446,13 +1507,11 @@ impl App {
             KeyCode::KeyF => self.toggle_fullscreen(),
             KeyCode::KeyI => {
                 self.show_info = !self.show_info;
-                self.draw_info();
+                self.draw_status();
                 self.draw_panel();
             }
-            KeyCode::KeyN => {
-                self.show_counter = !self.show_counter;
-                self.draw_counter();
-            }
+            KeyCode::KeyN => self.toggle_counter(),
+            KeyCode::KeyP => self.toggle_path(),
             KeyCode::KeyQ => el.exit(),
             KeyCode::Escape if self.fullscreen => self.toggle_fullscreen(),
             KeyCode::ArrowUp | KeyCode::Equal | KeyCode::NumpadAdd => self.change_duration(1.0),
@@ -1620,7 +1679,7 @@ impl App {
                     gl.window.request_redraw();
                 }
             }
-            Step::Panel(_index) =>
+            Step::Menu(_index) =>
             {
                 #[cfg(target_os = "macos")]
                 if let Some(bar) = &self.menu_bar {
@@ -1684,7 +1743,7 @@ impl ApplicationHandler<UserEvent> for App {
                     gl.window.request_redraw();
                 }
             }
-            UserEvent::TogglePanel(kind) => self.toggle_panel(kind),
+            UserEvent::Menu(command) => self.menu_command(command),
             UserEvent::Picked(dialog, result) => {
                 self.picking = false;
                 match result {
@@ -1735,6 +1794,10 @@ impl ApplicationHandler<UserEvent> for App {
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let now = Instant::now();
         self.run_script(el, now);
+        // The window's own full screen button changes it too.
+        if let Some(gl) = &self.gl {
+            self.fullscreen = gl.window.fullscreen().is_some();
+        }
         if !self.dropped.is_empty() {
             let paths = std::mem::take(&mut self.dropped);
             if !self.editing {
@@ -1766,9 +1829,9 @@ impl ApplicationHandler<UserEvent> for App {
         }
         #[cfg(target_os = "macos")]
         {
-            let open = self.open_panel_kind();
+            let checked = MenuCommand::ALL.map(|c| self.shows(c));
             if let Some(bar) = &mut self.menu_bar {
-                bar.show_open(open);
+                bar.show_checked(checked);
             }
         }
         let next = [

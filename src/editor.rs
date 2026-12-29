@@ -145,11 +145,7 @@ impl Editor {
 
     /// Opens the highlighted category. Returns false on anything else.
     pub fn open_highlighted(&mut self, root: &[MenuNode]) -> bool {
-        if !self.highlighted(root).is_some_and(MenuNode::is_category) {
-            return false;
-        }
-        self.nav.choose_highlighted(root);
-        true
+        self.nav.open_highlighted(root)
     }
 
     /// What a click on an entry does: highlights it, closing the columns deeper
@@ -298,7 +294,7 @@ impl Editor {
                     button("Esc cancel", KeyCode::Escape),
                 ],
                 // The space at the end is room for the caret.
-                vec![plain(format!(
+                vec![hints::field(format!(
                     "{}{} ",
                     f.prompt(),
                     f.text.iter().collect::<String>()
@@ -318,20 +314,20 @@ impl Editor {
         };
         vec![
             vec![
-                plain("Edit move folders   ↑↓ · Enter open / rename"),
+                plain("Edit move folders   ↑↓ ←→ · Enter open / rename"),
                 button_with("Cmd/Ctrl+Z undo", hints::PRIMARY, KeyCode::KeyZ),
-                button("Esc back", KeyCode::Escape),
+                hints::close_button(),
             ],
             vec![
-                button("A add", KeyCode::KeyA),
-                button("C category", KeyCode::KeyC),
-                button("R rename", KeyCode::KeyR),
-                button("P path", KeyCode::KeyP),
+                button("[A]dd", KeyCode::KeyA),
+                button("[C]ategory", KeyCode::KeyC),
+                button("[R]ename", KeyCode::KeyR),
+                button("[P]ath", KeyCode::KeyP),
                 button_with("Shift+↑ up", ModifiersState::SHIFT, KeyCode::ArrowUp),
                 button_with("Shift+↓ down", ModifiersState::SHIFT, KeyCode::ArrowDown),
                 button("⌫ remove", KeyCode::Backspace),
-                button("I import", KeyCode::KeyI),
-                button("E export", KeyCode::KeyE),
+                button("[I]mport", KeyCode::KeyI),
+                button("[E]xport", KeyCode::KeyE),
             ],
             vec![plain(detail)],
         ]

@@ -16,7 +16,7 @@ A small and fast slideshow for photos and videos that also lets you sort them in
 - **D** sends the file on screen to the Trash.
 - **Cmd+Z** (Ctrl+Z on Linux) undoes moves and deletions, one by one.
 - It picks up where you left off: the next start shows the file you quit on, with the same autoplay, shuffle, photo
-  time, full screen, info line and counter.
+  time, full screen, info line, photo number and path.
 
 It's built in Rust on [libmpv](https://mpv.io) (it does the decoding and drawing, with hardware video decoding), winit
 and OpenGL. There is no UI toolkit at all, menus and messages are drawn by mpv's on-screen display, and the binary is
@@ -45,7 +45,7 @@ The main options are `-s` for shuffle, `-d SEC` for seconds per photo, `-f` for 
 | Key | Action |
 |---|---|
 | Space | autoplay on/off |
-| ← → | previous / next file |
+| ← → | previous / next file; in the move menu editor, Shift+← → |
 | Home (Fn+←), Cmd+← | first file of this folder; press again for the first file of all |
 | O | open the folders panel |
 | M | open the move menu |
@@ -53,7 +53,8 @@ The main options are `-s` for shuffle, `-d SEC` for seconds per photo, `-f` for 
 | S | shuffle on/off (all folders as one pool) |
 | ↑ ↓, + − | photo time ±1 s |
 | I | file info (number, name, mode) |
-| N | file counter `N / M` in the bottom-right corner (on by default) |
+| N | photo number `N / M` in the bottom-right corner (on by default) |
+| P | full path of the file on screen, under the number (off by default) |
 | F, Cmd+F | full screen; Esc leaves it |
 | D, Cmd+Backspace | move the file to the Trash; in the move menu too, where an entry with the hotkey D wins over it |
 | Cmd+Z | undo the last move or deletion; in the move folder editor, the last change to the menu |
@@ -64,11 +65,14 @@ mouse (hover and click) work too. **Esc** goes up a level, and at the top level 
 up, but never closes it. Space, ← →, Home, Cmd+← and D keep working while it's open. Keys are matched by position, so
 the menu also works with the Russian layout on.
 
-On macOS all three panels (the folders, the move menu and its editor) are also in the menu bar, under **Panels**, so you
-can open them with just the mouse. A checkmark shows the open one, and picking it again closes it.
+On macOS all of this is also in the menu bar, so you can open the panels with just the mouse. The folders panel is
+**Open** in the app menu (**slider**), and the move menu, its editor, **Photo Number** and **Photo Path** are under
+**Show**. Full screen is **Window > Fullscreen**. A checkmark shows what is on now, and picking it again turns it off. The
+underlined letter is the hotkey.
 
-Inside the panels the key hints that look like buttons (**A add**, **R rename**, **Esc back** and so on) are really
-buttons: a click does the same thing as the key. So you only need the keyboard to type names.
+Inside the panels the key hints that look like buttons (**Add**, **Rename** and so on) are really buttons: a click does
+the same thing as the key, and if the key is a letter of the name, it is underlined. The cross does what **Esc** does. So
+you only need the keyboard to type names.
 
 ## Move folder editor
 
@@ -76,7 +80,8 @@ buttons: a click does the same thing as the key. So you only need the keyboard t
 you stay at the same place in it. The line above the list shows where the highlighted folder actually is on disk.
 
 - ↑ ↓ (or a click) pick an entry. **Enter** opens a category or renames a folder, and a click on a category that's
-  already picked opens it too.
+  already picked opens it too. **→** and **←** open a category and go back, so
+  here you change the file with **Shift+← →**.
 - **Esc** goes up a level, and at the top level it closes the editor. **Shift+M** closes it from anywhere, except while
   you are typing a name.
 - **A** adds folders to the open list, or you can just drop them onto the window.
@@ -91,7 +96,7 @@ you stay at the same place in it. The line above the list shows where the highli
   exported file into one.
 - **Cmd+Z** undoes changes to the menu one by one, including an import.
 
-Every change is saved at once, there is no save button. Space, ← → and Home still control the slideshow, but D and
+Every change is saved at once, there is no save button. Space, Shift+← → and Home still control the slideshow, but D and
 Cmd+Backspace do not delete anything here, so you can't lose a photo while cleaning up the menu. The only thing you can't
 do for now is move an entry to another category, you need to remove it and add it again there.
 
@@ -157,7 +162,7 @@ disks copy the file first and only then delete the original.
 
 The app **never rewrites your config**. Everything it needs to remember goes to `config.state.toml` next to it: the folder
 list from the panel, the move menu (if you edited it in the app), autoplay, shuffle, photo time, full screen, the info
-line, the counter and the file on screen. Saved values beat the config, and options given on the command line beat both.
+line, the photo number and path, and the file on screen. Saved values beat the config, and options given on the command line beat both.
 If the last file is gone, the slideshow starts at the file that followed it. `slider -n` ignores the saved session once,
 except for the folder list and the move menu.
 
