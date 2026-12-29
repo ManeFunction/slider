@@ -14,7 +14,7 @@ A small and fast slideshow for photos and videos that also lets you sort them in
   **Esc**, so you can sort a bunch of files in a row.
 - **Shift+M** lets you edit that menu right in the app, and also export it to a file and import it back.
 - **D** sends the file on screen to the Trash.
-- **Cmd+Z** (Ctrl+Z on Linux) undoes moves and deletions, one by one.
+- **Cmd+Z** (Ctrl+Z on Linux) undoes moves and deletions, one by one, and **Cmd+Shift+Z** redoes them.
 - It picks up where you left off: the next start shows the file you quit on, with the same autoplay, shuffle, photo
   time, full screen, info line, photo number and path.
 
@@ -58,6 +58,7 @@ The main options are `-s` for shuffle, `-d SEC` for seconds per photo, `-f` for 
 | F, Cmd+F | full screen; Esc leaves it |
 | D, Cmd+Backspace | move the file to the Trash; in the move menu too, where an entry with the hotkey D wins over it |
 | Cmd+Z | undo the last move or deletion; in the move folder editor, the last change to the menu |
+| Cmd+Shift+Z | redo what was undone last, in the same way |
 | Q, Cmd+Q | quit |
 
 In the move menu you pick an entry by its number (1 to 9, then 0) or by the underlined letter, but ↑ ↓ with Enter and the
@@ -67,7 +68,7 @@ the menu also works with the Russian layout on.
 
 On macOS all of this is also in the menu bar, so you can open the panels with just the mouse. The folders panel is
 **Open** in the app menu (**slider**), and the move menu, its editor, **Photo Number** and **Photo Path** are under
-**Show**. Full screen is **Window > Fullscreen**. A checkmark shows what is on now, and picking it again turns it off. The
+**Show**. Undo and redo are under **Edit**, and full screen is **Window > Fullscreen**. A checkmark shows what is on now, and picking it again turns it off. The
 underlined letter is the hotkey.
 
 Inside the panels the key hints that look like buttons (**Add**, **Rename** and so on) are really buttons: a click does
@@ -97,7 +98,8 @@ included for now, and a folder without photos just says so.
 - **E** exports the whole menu to a file, and **I** imports it back. Import **replaces** the current menu and doesn't merge
   with it. The file has the same `[[move]]` format as the config, so you can import a whole config too, or paste an
   exported file into one.
-- **Cmd+Z** undoes changes to the menu one by one, including an import.
+- **Cmd+Z** undoes changes to the menu one by one, including an import, and **Cmd+Shift+Z** redoes them. There is no
+  button for these, but on macOS they are also in the **Edit** menu.
 
 Every change is saved at once, there is no save button. The slideshow waits behind the collage and continues from the same
 file when you close the editor. Its keys do nothing here, and D and Cmd+Backspace do not delete anything, so you can't

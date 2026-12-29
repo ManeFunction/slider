@@ -1,6 +1,6 @@
 //! The app's entries in the macOS menu bar, so panels open and close with the
-//! mouse alone: Open in the app menu, full screen in "Window", the rest in the
-//! "Show" menu. Other systems have no menu bar to put them in.
+//! mouse alone: Open in the app menu, undo and redo in "Edit", full screen in
+//! "Window", the rest in the "Show" menu. Other systems have no menu bar to put them in.
 
 /// What the entries do, in the order the menus list them.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -12,17 +12,24 @@ pub enum MenuCommand {
     PhotoNumber,
     PhotoPath,
     Fullscreen,
+    Undo,
+    Redo,
 }
 
 #[cfg(target_os = "macos")]
+use objc2_app_kit::NSEventModifierFlags;
+
+#[cfg(target_os = "macos")]
 impl MenuCommand {
-    pub const ALL: [MenuCommand; 6] = [
+    pub const ALL: [MenuCommand; 8] = [
         MenuCommand::Folders,
         MenuCommand::Move,
         MenuCommand::MoveEditor,
         MenuCommand::PhotoNumber,
         MenuCommand::PhotoPath,
         MenuCommand::Fullscreen,
+        MenuCommand::Undo,
+        MenuCommand::Redo,
     ];
 
     /// The title with its hotkey letter in brackets, which shows underlined.
@@ -34,13 +41,21 @@ impl MenuCommand {
             MenuCommand::PhotoNumber => "Photo [N]umber",
             MenuCommand::PhotoPath => "Photo [P]ath",
             MenuCommand::Fullscreen => "[F]ullscreen",
+            MenuCommand::Undo => "Undo",
+            MenuCommand::Redo => "Redo",
         }
     }
 
-    /// The letter pressed with Shift, for a key the title can't show. It
+    /// The letter and its modifiers, for a key the title can't show. It
     /// stands on the right side of the entry.
-    fn shift_key(self) -> Option<&'static str> {
-        (self == MenuCommand::MoveEditor).then_some("m")
+    fn key(self) -> Option<(&'static str, NSEventModifierFlags)> {
+        use NSEventModifierFlags as Mods;
+        match self {
+            MenuCommand::MoveEditor => Some(("m", Mods::Shift)),
+            MenuCommand::Undo => Some(("z", Mods::Command)),
+            MenuCommand::Redo => Some(("z", Mods::Command | Mods::Shift)),
+            _ => None,
+        }
     }
 }
 
@@ -55,8 +70,8 @@ mod macos {
         AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
     };
     use objc2_app_kit::{
-        NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSEventModifierFlags, NSFont,
-        NSFontAttributeName, NSMenu, NSMenuDelegate, NSMenuItem, NSUnderlineStyleAttributeName,
+        NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSFont, NSFontAttributeName,
+        NSMenu, NSMenuDelegate, NSMenuItem, NSUnderlineStyleAttributeName,
     };
     use objc2_foundation::{
         NSMutableAttributedString, NSNumber, NSObject, NSObjectProtocol, NSRange, NSString,
@@ -103,7 +118,7 @@ mod macos {
     /// from the name field while the user types there.
     fn show_keys(menu: &NSMenu, on: bool) {
         for (i, command) in MenuCommand::ALL.into_iter().enumerate() {
-            if let Some(key) = command.shift_key()
+            if let Some((key, _)) = command.key()
                 && let Some(item) = menu.itemWithTag(i as isize)
             {
                 item.setKeyEquivalent(&NSString::from_str(if on { key } else { "" }));
@@ -128,6 +143,9 @@ mod macos {
             let target = Target::alloc(mtm).set_ivars(proxy);
             // SAFETY: NSObject's `init` has this signature.
             let target: Retained<Target> = unsafe { msg_send![super(target), init] };
+            let edit = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("Edit"));
+            edit.setDelegate(Some(ProtocolObject::from_ref(&*target)));
+
             let show = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("Show"));
             show.setDelegate(Some(ProtocolObject::from_ref(&*target)));
 
@@ -148,11 +166,12 @@ mod macos {
                         show.addItem(&item);
                     }
                     MenuCommand::Fullscreen => window.addItem(&item),
+                    MenuCommand::Undo | MenuCommand::Redo => edit.addItem(&item),
                     _ => show.addItem(&item),
                 }
                 items.push(item);
             }
-            for menu in [&show, &window] {
+            for menu in [&edit, &show, &window] {
                 let holder = NSMenuItem::new(mtm);
                 holder.setSubmenu(Some(menu));
                 bar.addItem(&holder);
@@ -204,8 +223,8 @@ mod macos {
             item.setTarget(Some(target));
             item
         };
-        if command.shift_key().is_some() {
-            item.setKeyEquivalentModifierMask(NSEventModifierFlags::Shift);
+        if let Some((_, mods)) = command.key() {
+            item.setKeyEquivalentModifierMask(mods);
         }
         if let Some(at) = label.underline {
             let styled = NSMutableAttributedString::initWithString(

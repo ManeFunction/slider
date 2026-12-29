@@ -231,6 +231,8 @@ pub struct Moved {
     pub index: i64,
     /// Where it stood in the library's plain order.
     pub place: usize,
+    /// It went to the Trash, not to a folder.
+    pub trashed: bool,
 }
 
 /// Moves `file` into `dir` (created if missing). A name already taken there
@@ -257,6 +259,14 @@ pub fn move_back(m: &Moved) -> io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     relocate(&m.to, &m.from)
+}
+
+/// Makes an undone move again. Returns where the file landed this time.
+pub fn move_again(m: &Moved) -> io::Result<PathBuf> {
+    if m.trashed {
+        return trash(&m.from);
+    }
+    move_into(&m.from, m.to.parent().unwrap_or(Path::new("/")))
 }
 
 /// Moves a file to the system Trash (with Finder's "Put Back"). Returns
@@ -384,6 +394,7 @@ mod tests {
             to: landed.clone(),
             index: 0,
             place: 0,
+            trashed: true,
         })
         .unwrap();
         assert!(f.exists() && !landed.exists());
@@ -403,15 +414,20 @@ mod tests {
         assert_eq!(to, d.join("out/p (1).jpg"));
         assert!(!src.exists());
 
-        move_back(&Moved {
+        let m = Moved {
             from: src.clone(),
             to: to.clone(),
             index: 0,
             place: 0,
-        })
-        .unwrap();
+            trashed: false,
+        };
+        move_back(&m).unwrap();
         assert_eq!(std::fs::read(&src).unwrap(), b"1");
         assert!(!to.exists());
+
+        assert_eq!(move_again(&m).unwrap(), to);
+        assert!(to.exists() && !src.exists());
+        move_back(&m).unwrap();
 
         let new_dir = move_into(&src, &d.join("new/deep")).unwrap();
         assert!(new_dir.exists());

@@ -55,9 +55,9 @@ Keys:
   F              full screen            Q      quit
   D, Delete      move the file to the Trash (in the menu too, unless an entry
                  there uses D; Cmd/Ctrl+Backspace always works)
-  Cmd/Ctrl+Z     undo the last move or deletion
+  Cmd/Ctrl+Z     undo the last move or deletion; with Shift: redo it
 On macOS the menu bar has these too: Open (the folders panel) in the app menu,
-Fullscreen under Window, the rest under Show.
+Undo and Redo under Edit, Fullscreen under Window, the rest under Show.
 The key hints on the panels that look like buttons can be clicked.
 
 In the move menu: number or underlined letter picks an entry; ↑ ↓ and Enter,
@@ -73,7 +73,7 @@ In the move folder editor: a click picks an entry, and one more opens a
 category; → opens one too and ← goes back; Enter
 opens a category or renames a folder; A adds folders (or drop them onto the window);
 C makes a category; R renames; P picks another folder for the entry; Shift+↑ ↓ reorders; Backspace removes the entry;
-Cmd/Ctrl+Z undoes; I imports and E exports the menu; Esc goes back.
+Cmd/Ctrl+Z undoes, with Shift it redoes; I imports and E exports the menu; Esc goes back.
 
 Both the folders panel and the editor show random photos of the highlighted
 folder, and the slideshow waits until they close.";

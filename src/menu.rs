@@ -358,17 +358,13 @@ impl MoveMenu {
         let arrow_w = font_size * 1.2;
         let gap = font_size * 0.3;
 
-        let header_w = lines
-            .iter()
-            .map(|l| hints::width(l, font_size * 0.8, measure))
-            .fold(0.0, f64::max);
         let header = Rect {
             x: margin,
             y: margin,
-            w: header_w + pad * 2.0,
+            w: hints::box_width(lines, pad, row_h, font_size * 0.8, measure),
             h: row_h * lines.len() as f64,
         };
-        let hints = hints::place(lines, margin + pad, margin, row_h, font_size * 0.8, measure);
+        let hints = hints::place(lines, header, pad, font_size * 0.8, measure);
 
         let mut columns = Vec::new();
         let mut rows = Vec::new();

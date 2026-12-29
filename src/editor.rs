@@ -104,6 +104,8 @@ pub struct Editor {
     /// Set while a name is being typed.
     pub field: Option<Field>,
     undo: Vec<Snapshot>,
+    /// Changes taken back; a new change drops them.
+    redo: Vec<Snapshot>,
 }
 
 impl Editor {
@@ -119,11 +121,21 @@ impl Editor {
         if self.undo.len() == UNDO_LIMIT {
             self.undo.remove(0);
         }
-        self.undo.push(Snapshot {
+        self.undo.push(self.snapshot(root));
+        self.redo.clear();
+    }
+
+    fn snapshot(&self, root: &[MenuNode]) -> Snapshot {
+        Snapshot {
             root: root.to_vec(),
             open: self.nav.open.clone(),
             cursor: self.nav.cursor,
-        });
+        }
+    }
+
+    fn restore(&mut self, root: &mut Vec<MenuNode>, s: Snapshot) {
+        *root = s.root;
+        self.start(s.open, s.cursor);
     }
 
     /// Takes the last change back. Returns false when there is none.
@@ -131,8 +143,18 @@ impl Editor {
         let Some(s) = self.undo.pop() else {
             return false;
         };
-        *root = s.root;
-        self.start(s.open, s.cursor);
+        self.redo.push(self.snapshot(root));
+        self.restore(root, s);
+        true
+    }
+
+    /// Makes the last undone change again. Returns false when there is none.
+    pub fn redo(&mut self, root: &mut Vec<MenuNode>) -> bool {
+        let Some(s) = self.redo.pop() else {
+            return false;
+        };
+        self.undo.push(self.snapshot(root));
+        self.restore(root, s);
         true
     }
 
@@ -325,7 +347,6 @@ impl Editor {
         vec![
             vec![
                 plain("Edit move folders   ↑↓ ←→ · Enter open / rename"),
-                button_with("Cmd/Ctrl+Z undo", hints::PRIMARY, KeyCode::KeyZ),
                 hints::close_button(),
             ],
             vec![
@@ -395,6 +416,15 @@ mod tests {
         assert!(e.undo(&mut root));
         assert!(root.is_empty() && e.nav.open.is_empty());
         assert!(!e.undo(&mut root));
+        // Redo makes them again, until something new is changed.
+        assert!(e.redo(&mut root));
+        assert_eq!(names(&root), ["[L]andscapes"]);
+        assert!(e.redo(&mut root));
+        assert_eq!(names(menu::level_mut(&mut root, &[0])), ["Alps", "Sea"]);
+        assert!(!e.redo(&mut root));
+        assert!(e.undo(&mut root));
+        assert_eq!(e.add(&mut root, &["/p/Lake".into()]), 1);
+        assert!(!e.redo(&mut root));
     }
 
     #[test]

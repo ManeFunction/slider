@@ -211,14 +211,7 @@ impl Panel {
             w: width,
             h: row_h,
         };
-        let hints = hints::place(
-            &[self::header()],
-            header.x + pad,
-            header.y,
-            row_h,
-            font_size * 0.8,
-            measure,
-        );
+        let hints = hints::place(&[self::header()], header, pad, font_size * 0.8, measure);
         let body = Rect {
             x: margin,
             y: top,

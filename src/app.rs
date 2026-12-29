@@ -154,6 +154,8 @@ pub struct App {
     /// Pixel scrolling (trackpads) left over from the last wheel event.
     wheel: f64,
     undo: Vec<Moved>,
+    /// Moves taken back; a new move drops them.
+    redo: Vec<Moved>,
     toast: Option<Toast>,
     show_info: bool,
     show_counter: bool,
@@ -207,6 +209,7 @@ impl App {
             picking: false,
             wheel: 0.0,
             undo: Vec::new(),
+            redo: Vec::new(),
             toast: None,
             pointer: PhysicalPosition::new(0.0, 0.0),
             hover: None,
@@ -901,17 +904,18 @@ impl App {
             MenuCommand::PhotoNumber => self.show_counter,
             MenuCommand::PhotoPath => self.show_path,
             MenuCommand::Fullscreen => self.fullscreen,
+            MenuCommand::Undo | MenuCommand::Redo => false,
         }
     }
 
     /// Does what a menu bar entry says. A panel opens in place of the one that
     /// shows, or closes when it's the one that shows.
     fn menu_command(&mut self, command: MenuCommand) {
-        let is_panel = !matches!(
+        let any_time = matches!(
             command,
             MenuCommand::PhotoNumber | MenuCommand::PhotoPath | MenuCommand::Fullscreen
         );
-        if is_panel && self.editing {
+        if !any_time && self.editing {
             if self.editor.field.is_some() {
                 return self.notify("Finish the name first", true);
             }
@@ -929,6 +933,8 @@ impl App {
             MenuCommand::PhotoNumber => self.toggle_counter(),
             MenuCommand::PhotoPath => self.toggle_path(),
             MenuCommand::Fullscreen => self.toggle_fullscreen(),
+            MenuCommand::Undo => self.undo(),
+            MenuCommand::Redo => self.redo(),
         }
         self.save_state();
     }
@@ -1152,6 +1158,35 @@ impl App {
         // The caret stays solid while keys are pressed.
         self.blink = None;
         self.draw_menu();
+    }
+
+    /// Takes back the last change to the menu in its editor, else the last move.
+    fn undo(&mut self) {
+        if self.editing {
+            self.undo_edit();
+        } else {
+            self.undo_move();
+        }
+    }
+
+    fn redo(&mut self) {
+        if self.editing {
+            self.redo_edit();
+        } else {
+            self.redo_move();
+        }
+    }
+
+    fn redo_edit(&mut self) {
+        if self.editor_blocked() {
+            return;
+        }
+        if self.editor.redo(&mut self.settings.menu) {
+            self.menu_edited();
+            self.notify("Redone", false);
+        } else {
+            self.notify("No menu changes to redo", false);
+        }
     }
 
     fn undo_edit(&mut self) {
@@ -1432,7 +1467,9 @@ impl App {
                     to,
                     index,
                     place,
+                    trashed: true,
                 });
+                self.redo.clear();
                 self.command("playlist-remove", &["current"]);
                 self.notify(&format!("Moved to Trash: {name}"), false);
             }
@@ -1457,7 +1494,9 @@ impl App {
                     to,
                     index,
                     place,
+                    trashed: false,
                 });
+                self.redo.clear();
                 self.command("playlist-remove", &["current"]);
                 self.notify(&format!("→ {}", trail.join(" › ")), false);
             }
@@ -1499,6 +1538,61 @@ impl App {
             .map(|n| n.to_string_lossy())
             .unwrap_or_default();
         self.notify(&format!("Undone: {name} is back in {dir}"), false);
+        self.redo.push(m);
+    }
+
+    /// Moves the file of the last undone move again, also when another one is
+    /// on screen by now.
+    fn redo_move(&mut self) {
+        // Never take away a file that a collage covers.
+        if self.slideshow_waits() {
+            return self.notify("Close the folders panel first", true);
+        }
+        let Some(m) = self.redo.pop() else {
+            return self.notify("Nothing to redo", false);
+        };
+        let to = match files::move_again(&m) {
+            Ok(to) => to,
+            Err(e) => {
+                self.notify(&format!("Can't redo: {e}"), true);
+                self.redo.push(m);
+                return;
+            }
+        };
+        let place = self.settings.library.remove(&m.from).unwrap_or(m.place);
+        let index = self.playlist_index(&m.from);
+        if let Some(i) = index {
+            self.command("playlist-remove", &[&i.to_string()]);
+        }
+        // The counter changes even when the file on screen stays.
+        self.draw_status();
+        let name = |p: Option<&Path>| {
+            p.and_then(Path::file_name)
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        let dir = if m.trashed {
+            "Trash".into()
+        } else {
+            name(to.parent())
+        };
+        self.notify(&format!("Redone: {} → {dir}", name(Some(&m.from))), false);
+        self.undo.push(Moved {
+            to,
+            index: index.unwrap_or(m.index),
+            place,
+            ..m
+        });
+    }
+
+    /// Where a file stands in mpv's playlist.
+    fn playlist_index(&self, file: &Path) -> Option<i64> {
+        let mpv = self.mpv?;
+        let count = mpv.get_property::<i64>("playlist-count").ok()?;
+        (0..count).find(|i| {
+            mpv.get_property::<String>(&format!("playlist/{i}/filename"))
+                .is_ok_and(|p| heif::path_of(&p) == file)
+        })
     }
 
     fn set_cursor_visible(&mut self, visible: bool) {
@@ -1580,8 +1674,8 @@ impl App {
         let waits = self.editing || self.slideshow_waits();
         if self.primary() {
             match code {
-                KeyCode::KeyZ if self.editing => self.undo_edit(),
-                KeyCode::KeyZ => self.undo_move(),
+                KeyCode::KeyZ if self.mods.shift_key() => self.redo(),
+                KeyCode::KeyZ => self.undo(),
                 KeyCode::ArrowLeft if waits => {}
                 KeyCode::ArrowLeft => self.go_to_start(),
                 // Never delete a file that a collage covers.

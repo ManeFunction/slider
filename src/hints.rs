@@ -179,25 +179,45 @@ pub fn width(line: &[Hint], size: f64, measure: Measure) -> f64 {
         - end
 }
 
-/// Places the lines one below the other from `x`, `y`, each `line_h` high.
-pub fn place(
-    lines: &[Line],
-    x: f64,
-    y: f64,
-    line_h: f64,
-    size: f64,
-    measure: Measure,
-) -> Vec<Placed> {
+/// The space around a button in a line `line_h` high, so also between the
+/// close button and the sides of its box.
+fn inset(line_h: f64) -> f64 {
+    line_h * (1.0 - BUTTON_HEIGHT) / 2.0
+}
+
+/// The width of a box that fits the lines, with `pad` on the left. A button
+/// at the end of a line comes as close to the right side as the close button,
+/// so the two line up; text keeps `pad` there too.
+pub fn box_width(lines: &[Line], pad: f64, line_h: f64, size: f64, measure: Measure) -> f64 {
+    lines
+        .iter()
+        .map(|line| {
+            let is_button = line.last().is_some_and(|h| h.press.is_some());
+            let right = if is_button { inset(line_h) } else { pad };
+            pad + width(line, size, measure) + right
+        })
+        .fold(0.0, f64::max)
+}
+
+/// Places the lines one below the other in `area`, `pad` from its left side.
+/// The close button goes to the right end of its line, as far from the side as
+/// from the top.
+pub fn place(lines: &[Line], area: Rect, pad: f64, size: f64, measure: Measure) -> Vec<Placed> {
+    let line_h = area.h / lines.len().max(1) as f64;
+    let inset = inset(line_h);
     let mut out = Vec::new();
     for (i, line) in lines.iter().enumerate() {
-        let mut x = x;
+        let mut x = area.x + pad;
         for hint in line {
             let (pieces, w) = lay_out(hint, x, size, measure);
+            if hint.text == CROSS {
+                x = area.x + area.w - inset - w;
+            }
             out.push(Placed {
                 hint: hint.clone(),
                 rect: Rect {
                     x,
-                    y: y + line_h * (i as f64 + (1.0 - BUTTON_HEIGHT) / 2.0),
+                    y: area.y + line_h * i as f64 + inset,
                     w,
                     h: line_h * BUTTON_HEIGHT,
                 },
@@ -239,7 +259,13 @@ mod tests {
             vec![plain("Title"), button("Esc back", KeyCode::Escape)],
             vec![button_with("Undo", PRIMARY, KeyCode::KeyZ)],
         ];
-        let placed = place(&lines, 10.0, 10.0, 20.0, 10.0, &text_width);
+        let area = Rect {
+            x: 10.0,
+            y: 10.0,
+            w: 300.0,
+            h: 40.0,
+        };
+        let placed = place(&lines, area, 0.0, 10.0, &text_width);
         let at = |i: usize| {
             let r = placed[i].rect;
             hit(&placed, r.x + r.w / 2.0, r.y + r.h / 2.0)
@@ -257,5 +283,40 @@ mod tests {
         );
         let end = placed[1].rect;
         assert!((end.x + end.w - 10.0 - width(&lines[0], 10.0, &text_width)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_close_button_is_in_the_top_right_corner() {
+        let lines = [
+            vec![plain("Title"), close_button()],
+            vec![plain("A longer line below")],
+        ];
+        let area = Rect {
+            x: 10.0,
+            y: 10.0,
+            w: 300.0,
+            h: 40.0,
+        };
+        let r = place(&lines, area, 7.0, 10.0, &text_width)[1].rect;
+        let right = area.x + area.w - (r.x + r.w);
+        assert!((right - (r.y - area.y)).abs() < 1e-6);
+        assert!(right > 0.0 && right < 7.0);
+    }
+
+    #[test]
+    fn the_close_button_lines_up_with_the_widest_row_of_buttons() {
+        let lines = [
+            vec![plain("Title"), close_button()],
+            vec![button("A long button", KeyCode::KeyA)],
+        ];
+        let area = Rect {
+            x: 10.0,
+            y: 10.0,
+            w: box_width(&lines, 7.0, 20.0, 10.0, &text_width),
+            h: 40.0,
+        };
+        let placed = place(&lines, area, 7.0, 10.0, &text_width);
+        let end = |i: usize| placed[i].rect.x + placed[i].rect.w;
+        assert!((end(1) - end(2)).abs() < 1e-6);
     }
 }
