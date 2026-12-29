@@ -67,12 +67,16 @@ the menu also works with the Russian layout on.
 On macOS all three panels (the folders, the move menu and its editor) are also in the menu bar, under **Panels**, so you
 can open them with just the mouse. A checkmark shows the open one, and picking it again closes it.
 
+Inside the panels the key hints that look like buttons (**A add**, **R rename**, **Esc back** and so on) are really
+buttons: a click does the same thing as the key. So you only need the keyboard to type names.
+
 ## Move folder editor
 
 **Shift+M** opens the move menu for editing, so you don't have to touch the config by hand. If the menu is already open,
 you stay at the same place in it. The line above the list shows where the highlighted folder actually is on disk.
 
-- ↑ ↓ (or the mouse) pick an entry. **Enter** opens a category or renames a folder.
+- ↑ ↓ (or a click) pick an entry. **Enter** opens a category or renames a folder, and a click on a category that's
+  already picked opens it too.
 - **Esc** goes up a level, and at the top level it closes the editor. **Shift+M** closes it from anywhere, except while
   you are typing a name.
 - **A** adds folders to the open list, or you can just drop them onto the window.
@@ -100,7 +104,7 @@ shows a **[+]** box, which means that they are left out for now. Click the box (
 
 What you can do in the panel:
 
-- ↑ ↓ (or the mouse) pick a row.
+- ↑ ↓ (or a click) pick a row.
 - **A** opens the folder dialog. Dropping folders onto the window adds them too.
 - **Backspace** removes the folder from the list, but the files stay on disk.
 - **S** (or a click on the switch) turns shuffle on and off.

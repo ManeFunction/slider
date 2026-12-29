@@ -2,6 +2,9 @@
 
 use std::path::PathBuf;
 
+use winit::keyboard::KeyCode;
+
+use crate::hints::{self, Line, Placed};
 use crate::keys;
 
 /// A menu name with an optional hotkey letter, written as `[F]orest`.
@@ -306,6 +309,7 @@ pub struct Row {
 pub struct Layout {
     pub font_size: f64,
     pub header: Rect,
+    pub hints: Vec<Placed>,
     pub columns: Vec<Rect>,
     pub rows: Vec<Row>,
 }
@@ -316,7 +320,13 @@ impl Layout {
     }
 }
 
-pub const HEADER: &str = "Move to…   ↑↓ Enter · Esc back";
+/// The line above the move menu.
+pub fn header() -> Line {
+    vec![
+        hints::plain("Move to…   ↑↓ Enter"),
+        hints::button("Esc back", KeyCode::Escape),
+    ]
+}
 
 /// Rough text width: the OSD font isn't measured, so this errs wide.
 pub fn text_width(text: &str, font_size: f64) -> f64 {
@@ -326,7 +336,7 @@ pub fn text_width(text: &str, font_size: f64) -> f64 {
 impl MoveMenu {
     /// Places the header lines and one column per level in the top-left corner.
     /// Each column starts level with the item that opened it.
-    pub fn layout(&self, root: &[MenuNode], font_size: f64, header: &[String]) -> Layout {
+    pub fn layout(&self, root: &[MenuNode], font_size: f64, lines: &[Line]) -> Layout {
         let pad = font_size * 0.7;
         let row_h = font_size * 1.6;
         let margin = font_size;
@@ -334,16 +344,17 @@ impl MoveMenu {
         let arrow_w = font_size * 1.2;
         let gap = font_size * 0.3;
 
-        let header_w = header
+        let header_w = lines
             .iter()
-            .map(|l| text_width(l, font_size * 0.8))
+            .map(|l| hints::width(l, font_size * 0.8))
             .fold(0.0, f64::max);
         let header = Rect {
             x: margin,
             y: margin,
             w: header_w + pad * 2.0,
-            h: row_h * header.len() as f64,
+            h: row_h * lines.len() as f64,
         };
+        let hints = hints::place(lines, margin + pad, margin, row_h, font_size * 0.8);
 
         let mut columns = Vec::new();
         let mut rows = Vec::new();
@@ -396,6 +407,7 @@ impl MoveMenu {
         Layout {
             font_size,
             header,
+            hints,
             columns,
             rows,
         }
@@ -510,7 +522,7 @@ mod tests {
         let root = tree();
         let mut m = MoveMenu::default();
         m.choose_number(&root, 1);
-        let l = m.layout(&root, 20.0, &[HEADER.to_string()]);
+        let l = m.layout(&root, 20.0, &[header()]);
         assert_eq!(l.columns.len(), 2);
         assert_eq!(l.rows.len(), 5);
         let second = l

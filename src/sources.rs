@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use winit::keyboard::KeyCode;
+
 use crate::files;
+use crate::hints::{self, Line, Placed};
 use crate::menu::{Rect, text_width};
 
 /// A folder the slideshow plays from.
@@ -43,7 +46,15 @@ const SWITCHES: usize = 2;
 /// Folders listed per unfolded source, at most; deeper trees are cut.
 const TREE_LIMIT: usize = 2000;
 
-pub const HEADER: &str = "Sources   ↑↓ · Enter subfolders · A add · ⌫ remove · Esc close";
+/// The line above the panel.
+pub fn header() -> Line {
+    vec![
+        hints::plain("Sources   ↑↓ · Enter subfolders"),
+        hints::button("A add", KeyCode::KeyA),
+        hints::button("⌫ remove", KeyCode::Backspace),
+        hints::button("Esc close", KeyCode::Escape),
+    ]
+}
 pub const EMPTY: &str = "No folders yet: A adds one, or drop folders here";
 
 /// What the panel shows besides the sources themselves: whether each has
@@ -183,7 +194,7 @@ impl Panel {
         }
 
         // The header and the list share one width.
-        let width = width.max(text_width(HEADER, font_size * 0.8) + pad * 2.0);
+        let width = width.max(hints::width(&header(), font_size * 0.8) + pad * 2.0);
         let list_rows = visible.max(1);
         let body_h = row_h * (list_rows + SWITCHES) as f64 + pad * 2.0;
         let top = bottom - body_h;
@@ -193,6 +204,13 @@ impl Panel {
             w: width,
             h: row_h,
         };
+        let hints = hints::place(
+            &[self::header()],
+            header.x + pad,
+            header.y,
+            row_h,
+            font_size * 0.8,
+        );
         let body = Rect {
             x: margin,
             y: top,
@@ -225,6 +243,7 @@ impl Panel {
         PanelLayout {
             font_size,
             header,
+            hints,
             body,
             rows: out,
             more_above: self.scroll > 0,
@@ -294,6 +313,7 @@ pub struct PlacedRow {
 pub struct PanelLayout {
     pub font_size: f64,
     pub header: Rect,
+    pub hints: Vec<Placed>,
     pub body: Rect,
     pub rows: Vec<PlacedRow>,
     pub more_above: bool,

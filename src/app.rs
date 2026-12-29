@@ -30,6 +30,7 @@ use crate::config::{self, RawNode};
 use crate::editor::Editor;
 use crate::files::{self, Dialog, Moved};
 use crate::heif::{self, HeifProtocol};
+use crate::hints::{self, Press};
 use crate::keys;
 use crate::library::Library;
 use crate::menu::{self, Choice, Layout, MenuNode, MoveMenu};
@@ -153,6 +154,8 @@ pub struct App {
     fullscreen: bool,
     mods: ModifiersState,
     pointer: PhysicalPosition<f64>,
+    /// The button of a panel that shows as being under the pointer.
+    hover: Option<Press>,
     cursor_hide_at: Option<Instant>,
     cursor_visible: bool,
     empty: bool,
@@ -194,6 +197,7 @@ impl App {
             undo: Vec::new(),
             toast: None,
             pointer: PhysicalPosition::new(0.0, 0.0),
+            hover: None,
             cursor_hide_at: None,
             cursor_visible: true,
             mods: ModifiersState::empty(),
@@ -509,14 +513,16 @@ impl App {
         let (nav, header) = if self.editing {
             (&self.editor.nav, self.editor.header(root))
         } else if self.moving {
-            (&self.menu, vec![menu::HEADER.to_string()])
+            (&self.menu, vec![menu::header()])
         } else {
             self.layout = None;
             self.overlay(OVERLAY_MENU, None);
             return;
         };
         let layout = nav.layout(root, self.font_size(), &header);
-        let ass = overlay::menu(nav, root, &layout, &header, caret);
+        let hover = hints::hit(&layout.hints, self.pointer.x, self.pointer.y);
+        let ass = overlay::menu(nav, root, &layout, &header, caret, hover);
+        self.hover = hover;
         self.layout = Some(layout);
         self.overlay(OVERLAY_MENU, Some(&ass));
     }
@@ -619,12 +625,14 @@ impl App {
             bottom -= fs * 0.85 * 1.6 + fs * 0.3;
         }
         let layout = self.panel.layout(&self.settings.sources, fs, bottom);
+        self.hover = hints::hit(&layout.hints, self.pointer.x, self.pointer.y);
         let ass = overlay::sources_panel(
             &self.panel,
             &self.settings.sources,
             &layout,
             self.shuffled,
             self.settings.exclude_targets,
+            self.hover,
         );
         self.panel_layout = Some(layout);
         self.overlay(OVERLAY_PANEL, Some(&ass));
@@ -1298,6 +1306,23 @@ impl App {
         }
     }
 
+    /// Presses a key with these modifiers, whatever is held right now.
+    fn press_with(&mut self, el: &ActiveEventLoop, press: Press) {
+        let held = std::mem::replace(&mut self.mods, press.mods);
+        self.press(el, press.code, None, false);
+        self.mods = held;
+    }
+
+    /// The button of the open panel that is under the pointer.
+    fn button_at_pointer(&self) -> Option<Press> {
+        let placed = if self.panel_open {
+            &self.panel_layout.as_ref()?.hints
+        } else {
+            &self.layout.as_ref()?.hints
+        };
+        hints::hit(placed, self.pointer.x, self.pointer.y)
+    }
+
     fn handle_key(&mut self, el: &ActiveEventLoop, code: KeyCode, repeat: bool) {
         let repeatable = matches!(
             code,
@@ -1441,50 +1466,38 @@ impl App {
     fn on_pointer_moved(&mut self, pos: PhysicalPosition<f64>) {
         self.pointer = pos;
         self.set_cursor_visible(true);
-        if self.panel_open {
-            let hovered = self.panel_layout.as_ref().and_then(|l| l.hit(pos.x, pos.y));
-            let index = match hovered {
-                Some(Hit::Row(i)) => Some(i),
-                Some(Hit::Toggle(i)) => self
-                    .panel
-                    .rows(&self.settings.sources)
-                    .iter()
-                    .position(|r| *r == Row::Source(i)),
-                None => None,
-            };
-            if let Some(i) = index
-                && i != self.panel.cursor
-            {
-                self.panel.cursor = i;
+        if self.button_at_pointer() != self.hover {
+            if self.panel_open {
                 self.draw_panel();
+            } else {
+                self.draw_menu();
             }
+        }
+        // In the folders panel and the editor only a click moves the highlight:
+        // on its way to a button the pointer would leave the picked entry.
+        if !self.moving {
             return;
         }
-        // The highlight stays put while its entry is renamed or a dialog is open.
-        let busy = self.editor.field.is_some() || self.picking;
-        if !self.moving && (!self.editing || busy) {
-            return;
-        }
-        let nav = if self.editing {
-            &mut self.editor.nav
-        } else {
-            &mut self.menu
-        };
         let hovered = self
             .layout
             .as_ref()
             .and_then(|l| l.hit(pos.x, pos.y))
             .map(|r| (r.depth, r.index));
         if let Some((depth, index)) = hovered
-            && depth == nav.open.len()
-            && index != nav.cursor
+            && depth == self.menu.open.len()
+            && index != self.menu.cursor
         {
-            nav.cursor = index;
+            self.menu.cursor = index;
             self.draw_menu();
         }
     }
 
-    fn on_click(&mut self) {
+    fn on_click(&mut self, el: &ActiveEventLoop) {
+        if let Some(press) = self.button_at_pointer() {
+            self.press_with(el, press);
+            self.save_state();
+            return;
+        }
         if self.panel_open {
             let hit = self
                 .panel_layout
@@ -1584,31 +1597,22 @@ impl App {
         match step {
             Step::Key(code) => self.press(el, code, None, false),
             Step::ShiftKey(code) => {
-                let held = std::mem::replace(&mut self.mods, ModifiersState::SHIFT);
-                self.press(el, code, None, false);
-                self.mods = held;
+                let mods = ModifiersState::SHIFT;
+                self.press_with(el, Press { mods, code });
             }
             // The key doesn't matter: the field takes the text.
             Step::Type(text) => self.field_key(KeyCode::KeyA, Some(&text), false),
             Step::Import(path) => self.picked(Dialog::Import, vec![path]),
             Step::Export(path) => self.picked(Dialog::Export, vec![path]),
             Step::PrimaryKey(code) => {
-                let held = std::mem::replace(
-                    &mut self.mods,
-                    if cfg!(target_os = "macos") {
-                        ModifiersState::SUPER
-                    } else {
-                        ModifiersState::CONTROL
-                    },
-                );
-                self.press(el, code, None, false);
-                self.mods = held;
+                let mods = hints::PRIMARY;
+                self.press_with(el, Press { mods, code });
             }
             Step::Move(x, y) => self.on_pointer_moved(PhysicalPosition::new(x, y)),
             Step::Drop(path) => self.dropped.push(path),
             Step::Click(x, y) => {
                 self.on_pointer_moved(PhysicalPosition::new(x, y));
-                self.on_click();
+                self.on_click(el);
             }
             Step::Snap(name) => {
                 self.snap = Some(name);
@@ -1721,7 +1725,7 @@ impl ApplicationHandler<UserEvent> for App {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
-            } => self.on_click(),
+            } => self.on_click(el),
             WindowEvent::MouseWheel { delta, .. } => self.on_wheel(delta),
             WindowEvent::DroppedFile(path) => self.dropped.push(path),
             _ => {}

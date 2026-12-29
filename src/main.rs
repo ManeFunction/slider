@@ -5,6 +5,7 @@ mod config;
 mod editor;
 mod files;
 mod heif;
+mod hints;
 mod imageio;
 mod keys;
 mod library;
@@ -51,6 +52,7 @@ Keys:
                  there uses D; Cmd/Ctrl+Backspace always works)
   Cmd/Ctrl+Z     undo the last move or deletion
 On macOS the panels also open and close from Panels in the menu bar.
+The key hints on the panels that look like buttons can be clicked.
 
 In the move menu: number or underlined letter picks an entry; ↑ ↓ and Enter,
 or the mouse, work too; Esc goes up a level, and closes the menu at the top
@@ -61,7 +63,8 @@ subfolders and shows them, Enter or [−] leaves them out again; A adds a folder
 (or drop folders onto the window); Backspace removes one from the list;
 S switches shuffle; E switches Exclude move targets; Esc closes the panel.
 
-In the move folder editor: Enter opens a category or renames a folder; A adds
+In the move folder editor: a click picks an entry, and one more opens a
+category; Enter opens a category or renames a folder; A adds
 folders (or drop them onto the window); C makes a category; R renames; P picks
 another folder for the entry; Shift+↑ ↓ reorders; Backspace removes the entry;
 Cmd/Ctrl+Z undoes; I imports and E exports the menu; Esc goes back.";

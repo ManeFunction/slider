@@ -3,6 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
+use winit::keyboard::{KeyCode, ModifiersState};
+
+use crate::hints::{self, Line, button, button_with, plain};
 use crate::menu::{self, Label, MenuNode, MoveMenu, NodeKind};
 use crate::sources::display_path;
 
@@ -149,12 +152,14 @@ impl Editor {
         true
     }
 
-    /// Highlights an entry as a click does, and opens it if it's a category.
+    /// What a click on an entry does: highlights it, closing the columns deeper
+    /// than its own. A click on the highlighted entry opens it if it's a category.
     pub fn select(&mut self, root: &[MenuNode], depth: usize, index: usize) {
-        if depth <= self.nav.open.len() {
+        if depth == self.nav.open.len() && index == self.nav.cursor {
+            self.open_highlighted(root);
+        } else if depth <= self.nav.open.len() {
             self.nav.open.truncate(depth);
             self.nav.cursor = index;
-            self.open_highlighted(root);
         }
     }
 
@@ -283,17 +288,24 @@ impl Editor {
 
     /// The lines above the columns: the keys, then the name being typed or
     /// what the highlighted entry points to.
-    pub fn header(&self, root: &[MenuNode]) -> Vec<String> {
-        let title = "Edit move folders   ↑↓ · Enter open / rename · Cmd/Ctrl+Z undo · Esc back";
+    pub fn header(&self, root: &[MenuNode]) -> Vec<Line> {
         if let Some(f) = &self.field {
             return vec![
-                title.into(),
-                "Brackets mark the hotkey letter: [F]orest · Enter save · Esc cancel".into(),
+                vec![plain("Edit move folders")],
+                vec![
+                    plain("Brackets mark the hotkey letter: [F]orest"),
+                    button("Enter save", KeyCode::Enter),
+                    button("Esc cancel", KeyCode::Escape),
+                ],
                 // The space at the end is room for the caret.
-                format!("{}{} ", f.prompt(), f.text.iter().collect::<String>()),
+                vec![plain(format!(
+                    "{}{} ",
+                    f.prompt(),
+                    f.text.iter().collect::<String>()
+                ))],
             ];
         }
-        let detail = match self.highlighted(root).map(|n| &n.kind) {
+        let detail: String = match self.highlighted(root).map(|n| &n.kind) {
             Some(NodeKind::Folder(p)) if p.is_dir() => format!("→ {}", display_path(p)),
             Some(NodeKind::Folder(p)) => {
                 format!("→ {}   (made on the first move)", display_path(p))
@@ -305,10 +317,23 @@ impl Editor {
             None => "Nothing here yet: press A or C, or drop folders onto the window".into(),
         };
         vec![
-            title.into(),
-            "A add · C category · R rename · P path · Shift+↑↓ order · ⌫ remove · I import · E export"
-                .into(),
-            detail,
+            vec![
+                plain("Edit move folders   ↑↓ · Enter open / rename"),
+                button_with("Cmd/Ctrl+Z undo", hints::PRIMARY, KeyCode::KeyZ),
+                button("Esc back", KeyCode::Escape),
+            ],
+            vec![
+                button("A add", KeyCode::KeyA),
+                button("C category", KeyCode::KeyC),
+                button("R rename", KeyCode::KeyR),
+                button("P path", KeyCode::KeyP),
+                button_with("Shift+↑ up", ModifiersState::SHIFT, KeyCode::ArrowUp),
+                button_with("Shift+↓ down", ModifiersState::SHIFT, KeyCode::ArrowDown),
+                button("⌫ remove", KeyCode::Backspace),
+                button("I import", KeyCode::KeyI),
+                button("E export", KeyCode::KeyE),
+            ],
+            vec![plain(detail)],
         ]
     }
 }
@@ -405,6 +430,26 @@ mod tests {
     }
 
     #[test]
+    fn a_click_highlights_and_a_second_one_opens() {
+        let mut root = Vec::new();
+        let mut e = Editor::default();
+        e.add(&mut root, &["/a".into()]);
+        e.start_category();
+        type_name(&mut e, "B");
+        assert_eq!(e.commit(&mut root), Ok(true));
+        e.start(Vec::new(), 0);
+        let b = root.iter().position(MenuNode::is_category).unwrap();
+        e.nav.cursor = 1 - b;
+        e.select(&root, 0, b);
+        assert_eq!((e.nav.open.len(), e.nav.cursor), (0, b));
+        e.select(&root, 0, b);
+        assert_eq!(e.nav.open, [b]);
+        // A click on the open category goes back to it.
+        e.select(&root, 0, b);
+        assert_eq!((e.nav.open.len(), e.nav.cursor), (0, b));
+    }
+
+    #[test]
     fn bracketed_folder_names_cannot_clash() {
         let mut root = Vec::new();
         let mut e = Editor::default();
@@ -434,7 +479,7 @@ mod tests {
         f.insert("Лес");
         f.left();
         let at = f.caret_column();
-        let line = e.header(&[]).pop().unwrap();
+        let line = e.header(&[]).pop().unwrap().remove(0).text;
         assert_eq!(line.chars().nth(at), Some('с'));
         e.field.as_mut().unwrap().end();
         let at = e.field.as_ref().unwrap().caret_column();

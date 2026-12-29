@@ -1,5 +1,6 @@
 //! On-screen text drawn by mpv's OSD as ASS events, in window pixels.
 
+use crate::hints::{Line, Placed, Press};
 use crate::menu::{self, Layout, MenuNode, MoveMenu, RowState};
 use crate::sources::{self, Panel, PanelLayout, Row, Source};
 
@@ -49,6 +50,22 @@ fn rect(r: menu::Rect, color: &str, alpha: u8) -> String {
 /// Text with its left edge at `x`, centred on `y`.
 fn text(x: f64, y: f64, size: f64, color: &str, body: &str) -> String {
     format!("{{\\an4\\pos({x:.0},{y:.0})\\fs{size:.0}\\bord0\\shad0\\1c{color}\\1a&H00&}}{body}")
+}
+
+/// A key hint: a box with its text for a button, else plain text.
+fn hint(p: &Placed, size: f64, color: &str, hover: Option<Press>) -> String {
+    let r = p.rect;
+    let mid = r.y + r.h / 2.0;
+    let body = escape(&p.hint.text);
+    if p.hint.press.is_none() {
+        return text(r.x, mid, size, color, &body);
+    }
+    let bg = if p.hint.press == hover { ACCENT } else { OPEN };
+    format!(
+        "{}\n{{\\an5\\pos({:.0},{mid:.0})\\fs{size:.0}\\bord0\\shad0\\1c{WHITE}\\1a&H00&}}{body}",
+        rect(r, bg, 0x00),
+        r.x + r.w / 2.0,
+    )
 }
 
 fn underlined(label: &menu::Label) -> String {
@@ -116,14 +133,16 @@ fn field(x: f64, r: menu::Rect, size: f64, line: &str, caret: Caret) -> String {
     .join("\n")
 }
 
-/// The move menu, also while it is edited. `header` is the text above the
-/// columns; with a `caret` its last line is a text field.
+/// The move menu, also while it is edited. `header` is the lines above the
+/// columns; with a `caret` the last one is a text field. `hover` is the button
+/// under the pointer.
 pub fn menu(
     state: &MoveMenu,
     root: &[MenuNode],
     layout: &Layout,
-    header: &[String],
+    header: &[Line],
     caret: Option<Caret>,
+    hover: Option<Press>,
 ) -> String {
     let fs = layout.font_size;
     let pad = fs * 0.7;
@@ -131,23 +150,17 @@ pub fn menu(
     let h = layout.header;
     ev.push(rect(h, PANEL, 0x30));
     let line_h = h.h / header.len().max(1) as f64;
-    for (i, line) in header.iter().enumerate() {
-        let y = h.y + line_h * i as f64;
-        let last = i > 0 && i + 1 == header.len();
+    for p in &layout.hints {
+        let y = h.y + line_h * p.line as f64;
+        let last = p.line > 0 && p.line + 1 == header.len();
         if last && let Some(caret) = caret {
             let r = menu::Rect { y, h: line_h, ..h };
             ev.push(rect(r, ACCENT, 0x00));
-            ev.push(field(h.x + pad, r, fs * 0.8, line, caret));
+            ev.push(field(h.x + pad, r, fs * 0.8, &p.hint.text, caret));
             continue;
         }
         let color = if last { WHITE } else { DIM };
-        ev.push(text(
-            h.x + pad,
-            y + line_h / 2.0,
-            fs * 0.8,
-            color,
-            &escape(line),
-        ));
+        ev.push(hint(p, fs * 0.8, color, hover));
     }
     for c in &layout.columns {
         ev.push(rect(*c, PANEL, 0x30));
@@ -191,19 +204,14 @@ pub fn sources_panel(
     layout: &PanelLayout,
     shuffle: bool,
     exclude: bool,
+    hover: Option<Press>,
 ) -> String {
     let fs = layout.font_size;
     let pad = fs * 0.7;
     let mut ev = Vec::new();
     let h = layout.header;
     ev.push(rect(h, PANEL, 0x30));
-    ev.push(text(
-        h.x + pad,
-        h.y + h.h / 2.0,
-        fs * 0.8,
-        DIM,
-        &escape(sources::HEADER),
-    ));
+    ev.extend(layout.hints.iter().map(|p| hint(p, fs * 0.8, DIM, hover)));
     let b = layout.body;
     ev.push(rect(b, PANEL, 0x30));
     if list.is_empty() {
