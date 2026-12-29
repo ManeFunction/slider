@@ -7,10 +7,11 @@
 
 use std::ffi::c_char;
 use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::panic::RefUnwindSafe;
 use std::path::{Path, PathBuf};
 
 use libmpv2::Mpv;
-use libmpv2::protocol::Protocol;
+use libmpv2::protocol::{Protocol, StreamOpen};
 
 const SCHEME: &str = "sliderheif";
 const PREFIX: &str = "sliderheif://";
@@ -39,12 +40,22 @@ pub fn path_of(url: &str) -> PathBuf {
 }
 
 pub fn register(mpv: &'static Mpv) -> Result<HeifProtocol, libmpv2::Error> {
-    // SAFETY: the callbacks below never call into libmpv.
+    register_stream(mpv, SCHEME, (), open)
+}
+
+/// Lets mpv play `<scheme>://…` from memory: `open` gives the bytes behind a URL.
+pub fn register_stream<U: RefUnwindSafe>(
+    mpv: &'static Mpv,
+    scheme: &str,
+    data: U,
+    open: StreamOpen<Cursor<Vec<u8>>, U>,
+) -> Result<Protocol<'static, Cursor<Vec<u8>>, U>, libmpv2::Error> {
+    // SAFETY: the callbacks never call into libmpv.
     let protocol = unsafe {
         Protocol::new(
             mpv,
-            SCHEME.into(),
-            (),
+            scheme.into(),
+            data,
             open,
             close,
             read,

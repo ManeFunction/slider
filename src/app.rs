@@ -26,6 +26,8 @@ use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
 use winit::raw_window_handle::HasWindowHandle;
 use winit::window::{Fullscreen, Window, WindowId};
 
+use crate::backdrop::Backdrop;
+use crate::collage;
 use crate::config::{self, RawNode};
 use crate::editor::Editor;
 use crate::files::{self, Dialog, Moved};
@@ -84,6 +86,8 @@ pub enum UserEvent {
     Redraw,
     /// A file dialog closed (with no paths when cancelled).
     Picked(Dialog, std::io::Result<Vec<PathBuf>>),
+    /// The collage with this number is done; `None` when there are no photos.
+    Collage(u64, Option<Vec<u8>>),
     /// An entry was picked in the menu bar.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Menu(MenuCommand),
@@ -132,6 +136,8 @@ pub struct App {
     /// The move folder editor is open (never together with the menu).
     editing: bool,
     editor: Editor,
+    /// Covers the slideshow while folders are edited; made on first use.
+    backdrop: Option<Backdrop>,
     /// Set while a name is typed; `None` makes the next draw start it anew.
     blink: Option<Blink>,
     /// Where the menu or the editor is on screen.
@@ -190,6 +196,7 @@ impl App {
             menu: MoveMenu::default(),
             editing: false,
             editor: Editor::default(),
+            backdrop: None,
             blink: None,
             layout: None,
             panel_open: false,
@@ -318,7 +325,17 @@ impl App {
         // context borrow it for 'static.
         let mpv: &'static Mpv = Box::leak(Box::new(mpv));
         self.heif = Some(heif::register(mpv)?);
+        self.render = Some(self.render_context(mpv, display)?);
+        self.mpv = Some(mpv);
+        Ok(mpv)
+    }
 
+    /// Lets `mpv` draw into the window.
+    fn render_context(
+        &self,
+        mpv: &'static Mpv,
+        display: Display,
+    ) -> Result<RenderContext<'static>, libmpv2::Error> {
         fn proc_address(display: &Display, name: &str) -> *mut c_void {
             match CString::new(name) {
                 Ok(name) => display.get_proc_address(&name) as *mut c_void,
@@ -336,9 +353,42 @@ impl App {
         render.set_update_callback(move || {
             let _ = proxy.send_event(UserEvent::Redraw);
         });
-        self.mpv = Some(mpv);
-        self.render = Some(render);
-        Ok(mpv)
+        Ok(render)
+    }
+
+    /// Starts the player that shows the collages.
+    fn start_backdrop(&self) -> Result<Backdrop, Box<dyn Error>> {
+        let display = self.display.clone().ok_or("no display")?;
+        let font = self.settings.font.clone();
+        let mut mpv = Mpv::with_initializer(|init| {
+            for (k, v) in [
+                ("vo", "libmpv"),
+                ("config", "no"),
+                ("load-scripts", "no"),
+                ("osc", "no"),
+                ("ytdl", "no"),
+                ("input-default-bindings", "no"),
+                ("input-vo-keyboard", "no"),
+                ("terminal", "no"),
+                ("idle", "yes"),
+                ("force-window", "yes"),
+                ("osd-level", "0"),
+                ("image-display-duration", "inf"),
+            ] {
+                init.set_option(k, v)?;
+            }
+            if !font.is_empty() {
+                init.set_option("osd-font", font.as_str())?;
+            }
+            Ok(())
+        })?;
+        let proxy = self.proxy.clone();
+        mpv.set_wakeup_callback(move || {
+            let _ = proxy.send_event(UserEvent::Mpv);
+        });
+        // Leaked for the same reason as the main player.
+        let mpv: &'static Mpv = Box::leak(Box::new(mpv));
+        Backdrop::new(mpv, self.render_context(mpv, display)?)
     }
 
     /// Hands files to mpv through a temporary playlist file, which is far
@@ -489,7 +539,18 @@ impl App {
     }
 
     fn overlay(&self, id: &str, ass: Option<&str>) {
-        let Some(mpv) = self.mpv else { return };
+        if let Some(mpv) = self.mpv {
+            self.overlay_on(mpv, id, ass);
+        }
+        // The rest is about the file on screen, which the backdrop covers.
+        if let Some(b) = &self.backdrop
+            && matches!(id, OVERLAY_MENU | OVERLAY_PANEL | OVERLAY_TOAST)
+        {
+            self.overlay_on(b.mpv, id, ass);
+        }
+    }
+
+    fn overlay_on(&self, mpv: &Mpv, id: &str, ass: Option<&str>) {
         let (w, h) = self.size();
         let (w, h) = ((w as i64).to_string(), (h as i64).to_string());
         let _ = match ass {
@@ -695,14 +756,26 @@ impl App {
         if size.width == 0 || size.height == 0 {
             return;
         }
-        if render
-            .render::<()>(0, size.width as i32, size.height as i32, true)
-            .is_ok()
-        {
+        let (w, h) = (size.width as i32, size.height as i32);
+        // While the backdrop is on both players draw, the visible one last: a
+        // player whose frames nobody takes gets stuck.
+        let backdrop = self.backdrop.as_ref().filter(|b| b.is_on());
+        let drawn = match backdrop {
+            Some(b) if b.covers() => {
+                let _ = render.render::<()>(0, w, h, true);
+                b.render.render::<()>(0, w, h, true)
+            }
+            Some(b) => {
+                let _ = b.render.render::<()>(0, w, h, true);
+                render.render::<()>(0, w, h, true)
+            }
+            None => render.render::<()>(0, w, h, true),
+        };
+        if drawn.is_ok() {
             if let (Some(name), Some(script), Some(display)) =
                 (self.snap.take(), &self.script, &self.display)
             {
-                script.snap(display, &name, size.width as i32, size.height as i32);
+                script.snap(display, &name, w, h);
             }
             let _ = gl.surface.swap_buffers(&gl.context);
         }
@@ -874,7 +947,114 @@ impl App {
         self.editor.start(open, cursor);
         self.editing = true;
         self.set_cursor_visible(true);
+        self.need_backdrop();
         self.draw_menu();
+    }
+
+    /// Starts the player for the collages, unless it runs already.
+    fn need_backdrop(&mut self) {
+        if self.backdrop.is_some() {
+            return;
+        }
+        match self.start_backdrop() {
+            Ok(b) => self.backdrop = Some(b),
+            Err(e) => self.notify(&format!("Can't show the folder's photos: {e}"), true),
+        }
+        self.draw_toast();
+    }
+
+    /// Whether a collage takes the place of the slideshow: in the editor, and
+    /// in the folders panel once it has folders.
+    fn slideshow_waits(&self) -> bool {
+        self.backdrop.is_some()
+            && (self.editing || (self.panel_open && !self.settings.sources.is_empty()))
+    }
+
+    /// The folders whose photos the collage shows.
+    fn collage_folders(&self) -> Vec<Source> {
+        if self.editing {
+            return self
+                .editor
+                .highlighted_folders(&self.settings.menu)
+                .into_iter()
+                .map(|path| Source {
+                    path,
+                    subfolders: false,
+                })
+                .collect();
+        }
+        let list = &self.settings.sources;
+        match self.panel.row_at_cursor(list) {
+            Row::Source(i) => vec![list[i].clone()],
+            Row::Sub { source, sub } => vec![Source {
+                path: self.panel.tree(&list[source]).0[sub].path.clone(),
+                subfolders: true,
+            }],
+            // The switches are about all folders.
+            Row::Shuffle | Row::Exclude => list.clone(),
+        }
+    }
+
+    /// Keeps the collage in step with the highlighted folder and the window's
+    /// size. The slideshow waits while it's covered.
+    fn update_backdrop(&mut self) {
+        let waits = self.slideshow_waits();
+        let was_on = self.backdrop.as_ref().is_some_and(Backdrop::is_on);
+        if waits {
+            let Some(size) = self.gl.as_ref().map(|g| g.window.inner_size()) else {
+                return;
+            };
+            if size.width == 0 || size.height == 0 {
+                return;
+            }
+            let request = collage::Request {
+                folders: self.collage_folders(),
+                skip: if self.editing {
+                    HashSet::new()
+                } else {
+                    self.settings.skip.clone()
+                },
+                size: (size.width as usize, size.height as usize),
+            };
+            let proxy = self.proxy.clone();
+            if let Some(b) = &mut self.backdrop {
+                b.show(request, move |id, picture| {
+                    let _ = proxy.send_event(UserEvent::Collage(id, picture));
+                });
+            }
+        }
+        if waits == was_on {
+            return;
+        }
+        if !waits && let Some(b) = &mut self.backdrop {
+            b.hide();
+        }
+        if let Some(mpv) = self.mpv {
+            let _ = mpv.set_property("pause", self.paused || waits);
+        }
+        self.request_redraw();
+    }
+
+    fn show_collage(&mut self, id: u64, picture: Option<Vec<u8>>) {
+        let empty = picture.is_none();
+        let Some(backdrop) = &mut self.backdrop else {
+            return;
+        };
+        if !backdrop.take(id, picture) {
+            return;
+        }
+        let (w, h) = self.size();
+        let ass = empty.then(|| overlay::message("No photos here yet", w, h, self.font_size()));
+        if let Some(b) = &self.backdrop {
+            self.overlay_on(b.mpv, OVERLAY_MESSAGE, ass.as_deref());
+        }
+        self.request_redraw();
+    }
+
+    fn request_redraw(&self) {
+        if let Some(gl) = &self.gl {
+            gl.window.request_redraw();
+        }
     }
 
     /// Changes wait while a dialog is open: its answer goes to the entry or
@@ -1054,6 +1234,7 @@ impl App {
         self.panel.clamp(&self.settings.sources);
         self.panel.reveal();
         self.set_cursor_visible(true);
+        self.need_backdrop();
         self.draw_panel();
         if !self.settings.save_sources {
             self.notify(
@@ -1396,14 +1577,15 @@ impl App {
             return;
         }
 
+        let waits = self.editing || self.slideshow_waits();
         if self.primary() {
             match code {
                 KeyCode::KeyZ if self.editing => self.undo_edit(),
                 KeyCode::KeyZ => self.undo_move(),
+                KeyCode::ArrowLeft if waits => {}
                 KeyCode::ArrowLeft => self.go_to_start(),
-                // In the editor Backspace is for entries, and Cmd+Z there
-                // wouldn't bring the file back.
-                KeyCode::Backspace | KeyCode::Delete if self.editing => {}
+                // Never delete a file that a collage covers.
+                KeyCode::Backspace | KeyCode::Delete if waits => {}
                 KeyCode::Backspace | KeyCode::Delete => self.trash_current(),
                 KeyCode::KeyQ | KeyCode::KeyW => el.exit(),
                 KeyCode::KeyF => self.toggle_fullscreen(),
@@ -1415,12 +1597,10 @@ impl App {
             return;
         }
 
-        // In the move folder editor ← → walk the levels, and with Shift they
-        // still change the file.
-        let walks = self.editing && !self.mods.shift_key();
-        // Keys that work the same in both modes.
+        // Keys that work the same everywhere, unless the slideshow waits
+        // behind a collage.
         match code {
-            KeyCode::ArrowRight | KeyCode::ArrowLeft if walks => {}
+            _ if waits => {}
             KeyCode::Space => return self.toggle_autoplay(),
             KeyCode::ArrowRight => return self.command("playlist-next", &[]),
             KeyCode::ArrowLeft => return self.command("playlist-prev", &[]),
@@ -1456,7 +1636,9 @@ impl App {
                 KeyCode::KeyA => return self.ask(Dialog::Sources),
                 KeyCode::KeyE => return self.toggle_exclude_targets(),
                 KeyCode::Backspace | KeyCode::Delete => return self.remove_at_cursor(),
-                // Other keys (S, D, I, F, M, Q…) work as they do outside the panel.
+                // These are about the file on screen, which the collage covers.
+                KeyCode::KeyD | KeyCode::KeyI | KeyCode::KeyN | KeyCode::KeyP if waits => return,
+                // Other keys (S, F, M, Q…) work as they do outside the panel.
                 _ => {}
             }
         }
@@ -1622,6 +1804,9 @@ impl App {
     }
 
     fn drain_mpv_events(&mut self, el: &ActiveEventLoop) {
+        if self.backdrop.as_mut().is_some_and(Backdrop::drain_events) {
+            self.request_redraw();
+        }
         let Some(mpv) = self.mpv else { return };
         let mut file_changed = false;
         while let Some(ev) = mpv.wait_event(0.0) {
@@ -1738,11 +1923,8 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Mpv => self.drain_mpv_events(el),
-            UserEvent::Redraw => {
-                if let Some(gl) = &self.gl {
-                    gl.window.request_redraw();
-                }
-            }
+            UserEvent::Redraw => self.request_redraw(),
+            UserEvent::Collage(id, picture) => self.show_collage(id, picture),
             UserEvent::Menu(command) => self.menu_command(command),
             UserEvent::Picked(dialog, result) => {
                 self.picking = false;
@@ -1811,6 +1993,7 @@ impl ApplicationHandler<UserEvent> for App {
         if std::mem::take(&mut self.sources_dirty) {
             self.reload_library();
         }
+        self.update_backdrop();
         if self.toast.as_ref().is_some_and(|t| t.until <= now) {
             self.toast = None;
             self.draw_toast();
@@ -1851,7 +2034,10 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
         self.save_state();
-        // The render context must go while its GL context is still current.
+        // The render contexts must go while their GL context is still current.
+        if let Some(b) = self.backdrop.take() {
+            let _ = b.mpv.command("stop", &[]);
+        }
         self.render = None;
         if let Some(mpv) = self.mpv {
             let _ = mpv.command("stop", &[]);

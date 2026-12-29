@@ -45,7 +45,7 @@ The main options are `-s` for shuffle, `-d SEC` for seconds per photo, `-f` for 
 | Key | Action |
 |---|---|
 | Space | autoplay on/off |
-| ← → | previous / next file; in the move menu editor, Shift+← → |
+| ← → | previous / next file |
 | Home (Fn+←), Cmd+← | first file of this folder; press again for the first file of all |
 | O | open the folders panel |
 | M | open the move menu |
@@ -79,9 +79,12 @@ you only need the keyboard to type names.
 **Shift+M** opens the move menu for editing, so you don't have to touch the config by hand. If the menu is already open,
 you stay at the same place in it. The line above the list shows where the highlighted folder actually is on disk.
 
+While the editor is open, the screen shows a collage of random photos from the highlighted folder instead of the current
+file, so you can see what you are editing. For a category it takes photos from all of its folders. Videos are not
+included for now, and a folder without photos just says so.
+
 - ↑ ↓ (or a click) pick an entry. **Enter** opens a category or renames a folder, and a click on a category that's
-  already picked opens it too. **→** and **←** open a category and go back, so
-  here you change the file with **Shift+← →**.
+  already picked opens it too. **→** and **←** open a category and go back.
 - **Esc** goes up a level, and at the top level it closes the editor. **Shift+M** closes it from anywhere, except while
   you are typing a name.
 - **A** adds folders to the open list, or you can just drop them onto the window.
@@ -96,8 +99,9 @@ you stay at the same place in it. The line above the list shows where the highli
   exported file into one.
 - **Cmd+Z** undoes changes to the menu one by one, including an import.
 
-Every change is saved at once, there is no save button. Space, Shift+← → and Home still control the slideshow, but D and
-Cmd+Backspace do not delete anything here, so you can't lose a photo while cleaning up the menu. The only thing you can't
+Every change is saved at once, there is no save button. The slideshow waits behind the collage and continues from the same
+file when you close the editor. Its keys do nothing here, and D and Cmd+Backspace do not delete anything, so you can't
+lose a photo while cleaning up the menu. The only thing you can't
 do for now is move an entry to another category, you need to remove it and add it again there.
 
 ## Folders panel
@@ -106,6 +110,10 @@ do for now is move an entry to another category, you need to remove it and add i
 shows a **[+]** box, which means that they are left out for now. Click the box (or press **Enter**) and it turns to
 **[−]**: the folder unfolds into its whole subfolder tree, and all of those subfolders play too. **Enter** (or a click on
 [−]) folds it again. Hidden folders are never taken in, and neither are move targets while `exclude_move_targets` is on.
+
+The same collage as in the move folder editor shows here too, with photos from the highlighted folder (and from its
+subfolders, if they play). On the two switches at the bottom it takes photos from all the folders. The slideshow waits
+until you close the panel, and D, Space and ← → do nothing meanwhile.
 
 What you can do in the panel:
 
@@ -117,7 +125,7 @@ What you can do in the panel:
   `exclude_move_targets` in the config, and after that your choice is remembered.
 - **Esc** or **O** closes the panel.
 
-Every change applies at once, and the file on screen keeps playing if it is still in the slideshow.
+Every change applies at once, and when you close the panel, the slideshow continues from the same file if it is still there.
 
 ## Config
 

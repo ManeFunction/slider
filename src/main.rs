@@ -1,6 +1,8 @@
 //! Slider: a light photo and video slideshow with quick sorting into folders.
 
 mod app;
+mod backdrop;
+mod collage;
 mod config;
 mod editor;
 mod files;
@@ -68,10 +70,13 @@ subfolders and shows them, Enter or [−] leaves them out again; A adds a folder
 S switches shuffle; E switches Exclude move targets; Esc closes the panel.
 
 In the move folder editor: a click picks an entry, and one more opens a
-category; → opens one too and ← goes back (Shift+← → change the file); Enter
+category; → opens one too and ← goes back; Enter
 opens a category or renames a folder; A adds folders (or drop them onto the window);
 C makes a category; R renames; P picks another folder for the entry; Shift+↑ ↓ reorders; Backspace removes the entry;
-Cmd/Ctrl+Z undoes; I imports and E exports the menu; Esc goes back.";
+Cmd/Ctrl+Z undoes; I imports and E exports the menu; Esc goes back.
+
+Both the folders panel and the editor show random photos of the highlighted
+folder, and the slideshow waits until they close.";
 
 struct Args {
     folders: Vec<PathBuf>,

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use winit::keyboard::{KeyCode, ModifiersState};
 
+use crate::config;
 use crate::hints::{self, Line, button, button_with, plain};
 use crate::menu::{self, Label, MenuNode, MoveMenu, NodeKind};
 use crate::sources::display_path;
@@ -141,6 +142,15 @@ impl Editor {
 
     pub fn on_folder(&self, root: &[MenuNode]) -> bool {
         self.highlighted(root).is_some_and(|n| !n.is_category())
+    }
+
+    /// The folder of the highlighted entry, or all folders in the category.
+    pub fn highlighted_folders(&self, root: &[MenuNode]) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        if let Some(n) = self.highlighted(root) {
+            config::move_targets(std::slice::from_ref(n), &mut out);
+        }
+        out
     }
 
     /// Opens the highlighted category. Returns false on anything else.

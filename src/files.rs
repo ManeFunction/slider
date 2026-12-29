@@ -5,17 +5,25 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 
-const EXTENSIONS: &[&str] = &[
-    // photos
+const PHOTOS: &[&str] = &[
     "jpg", "jpeg", "jpe", "png", "gif", "webp", "heic", "heif", "avif", "bmp", "tif", "tiff", "jxl",
-    // videos
+];
+const VIDEOS: &[&str] = &[
     "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "mpg", "mpeg", "mts", "m2ts", "3gp",
 ];
 
-pub fn is_media(path: &Path) -> bool {
+fn has_extension(path: &Path, list: &[&str]) -> bool {
     path.extension()
         .and_then(OsStr::to_str)
-        .is_some_and(|e| EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
+        .is_some_and(|e| list.iter().any(|x| x.eq_ignore_ascii_case(e)))
+}
+
+pub fn is_photo(path: &Path) -> bool {
+    has_extension(path, PHOTOS)
+}
+
+pub fn is_media(path: &Path) -> bool {
+    is_photo(path) || has_extension(path, VIDEOS)
 }
 
 fn is_hidden(name: &OsStr) -> bool {
@@ -105,13 +113,13 @@ pub fn subfolders(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        out.push(crate::sources::SubRow { depth, name });
         pending.extend(
             child_dirs(&path, skip)
                 .into_iter()
                 .rev()
                 .map(|p| (depth + 1, p)),
         );
+        out.push(crate::sources::SubRow { depth, name, path });
     }
     (out, false)
 }

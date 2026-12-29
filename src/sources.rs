@@ -26,6 +26,7 @@ pub struct Source {
 pub struct SubRow {
     pub depth: usize,
     pub name: String,
+    pub path: PathBuf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -421,10 +422,12 @@ mod tests {
                     SubRow {
                         depth: 0,
                         name: "x".into(),
+                        path: PathBuf::new(),
                     },
                     SubRow {
                         depth: 1,
                         name: "y".into(),
+                        path: PathBuf::new(),
                     },
                 ],
                 false,
