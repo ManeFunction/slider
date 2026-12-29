@@ -51,7 +51,8 @@ Keys:
   Cmd/Ctrl+Z     undo the last move or deletion
 
 In the move menu: number or underlined letter picks an entry; ↑ ↓ and Enter,
-or the mouse, work too; Backspace goes up a level; Esc closes the menu.
+or the mouse, work too; Esc goes up a level, and closes the menu at the top
+level; Backspace only goes up.
 
 In the folders panel: ↑ ↓ pick a folder; Enter or a click on [+] takes in its
 subfolders and shows them, Enter or [−] leaves them out again; A adds a folder

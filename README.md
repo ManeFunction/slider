@@ -10,8 +10,8 @@ A small and fast slideshow for photos and videos that also lets you sort them in
   their subfolders with **[+]**, and switch shuffle.
 - Photos stay on screen for a set time (5 s by default), and videos always play to the end.
 - **M** opens the move menu in the top-left corner, where you send the file on screen to a folder with a number or
-  a letter key, the arrow keys or the mouse. The next file comes up and the menu stays open until you press **Esc**,
-  so you can sort a bunch of files in a row.
+  a letter key, the arrow keys or the mouse. The next file comes up and the menu stays open until you close it with
+  **Esc**, so you can sort a bunch of files in a row.
 - **Shift+M** lets you edit that menu right in the app, and also export it to a file and import it back.
 - **D** sends the file on screen to the Trash.
 - **Cmd+Z** (Ctrl+Z on Linux) undoes moves and deletions, one by one.
@@ -60,8 +60,8 @@ The main options are `-s` for shuffle, `-d SEC` for seconds per photo, `-f` for 
 | Q, Cmd+Q | quit |
 
 In the move menu you pick an entry by its number (1 to 9, then 0) or by the underlined letter, but ↑ ↓ with Enter and the
-mouse (hover and click) work too. Backspace goes up a level and Esc closes the menu. Space, ← →, Home, Cmd+← and D keep
-working while it's open. Keys are matched by position, so the menu also works with the Russian layout on.
+mouse (hover and click) work too. **Esc** goes up a level, and at the top level it closes the menu. Backspace also goes
+up, but never closes it. Space, ← →, Home, Cmd+← and D keep working while it's open. Keys are matched by position, so the menu also works with the Russian layout on.
 
 ## Move folder editor
 

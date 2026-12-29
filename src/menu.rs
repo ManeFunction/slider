@@ -316,7 +316,7 @@ impl Layout {
     }
 }
 
-pub const HEADER: &str = "Move to…   ↑↓ Enter · ⌫ back · Esc exit";
+pub const HEADER: &str = "Move to…   ↑↓ Enter · Esc back";
 
 /// Rough text width: the OSD font isn't measured, so this errs wide.
 pub fn text_width(text: &str, font_size: f64) -> f64 {

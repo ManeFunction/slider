@@ -1334,7 +1334,12 @@ impl App {
         if self.moving {
             let root = &self.settings.menu;
             let choice = match code {
-                KeyCode::Escape => return self.leave_move_mode(),
+                KeyCode::Escape => {
+                    if !self.menu.back() {
+                        return self.leave_move_mode();
+                    }
+                    Choice::Nothing
+                }
                 KeyCode::ArrowUp => {
                     self.menu.step(root, -1);
                     Choice::Nothing
