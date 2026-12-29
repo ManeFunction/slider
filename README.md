@@ -61,7 +61,11 @@ The main options are `-s` for shuffle, `-d SEC` for seconds per photo, `-f` for 
 
 In the move menu you pick an entry by its number (1 to 9, then 0) or by the underlined letter, but ↑ ↓ with Enter and the
 mouse (hover and click) work too. **Esc** goes up a level, and at the top level it closes the menu. Backspace also goes
-up, but never closes it. Space, ← →, Home, Cmd+← and D keep working while it's open. Keys are matched by position, so the menu also works with the Russian layout on.
+up, but never closes it. Space, ← →, Home, Cmd+← and D keep working while it's open. Keys are matched by position, so
+the menu also works with the Russian layout on.
+
+On macOS all three panels (the folders, the move menu and its editor) are also in the menu bar, under **Panels**, so you
+can open them with just the mouse. A checkmark shows the open one, and picking it again closes it.
 
 ## Move folder editor
 

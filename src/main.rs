@@ -9,6 +9,7 @@ mod imageio;
 mod keys;
 mod library;
 mod menu;
+mod menubar;
 mod overlay;
 mod selftest;
 mod sources;
@@ -49,6 +50,7 @@ Keys:
   D, Delete      move the file to the Trash (in the menu too, unless an entry
                  there uses D; Cmd/Ctrl+Backspace always works)
   Cmd/Ctrl+Z     undo the last move or deletion
+On macOS the panels also open and close from Panels in the menu bar.
 
 In the move menu: number or underlined letter picks an entry; ↑ ↓ and Enter,
 or the mouse, work too; Esc goes up a level, and closes the menu at the top

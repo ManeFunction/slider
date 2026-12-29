@@ -33,6 +33,9 @@ use crate::heif::{self, HeifProtocol};
 use crate::keys;
 use crate::library::Library;
 use crate::menu::{self, Choice, Layout, MenuNode, MoveMenu};
+#[cfg(target_os = "macos")]
+use crate::menubar::MenuBar;
+use crate::menubar::PanelKind;
 use crate::overlay::{self, Caret};
 use crate::selftest::{Script, Step};
 use crate::sources::{self, Hit, Panel, PanelLayout, Row, Source};
@@ -78,6 +81,9 @@ pub enum UserEvent {
     Redraw,
     /// A file dialog closed (with no paths when cancelled).
     Picked(Dialog, std::io::Result<Vec<PathBuf>>),
+    /// A panel was picked in the menu bar.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    TogglePanel(PanelKind),
 }
 
 const OVERLAY_MENU: &str = "1";
@@ -153,6 +159,8 @@ pub struct App {
     display: Option<Display>,
     script: Option<Script>,
     snap: Option<String>,
+    #[cfg(target_os = "macos")]
+    menu_bar: Option<MenuBar>,
 }
 
 impl App {
@@ -193,6 +201,8 @@ impl App {
             display: None,
             script: Script::from_env(),
             snap: None,
+            #[cfg(target_os = "macos")]
+            menu_bar: None,
         }
     }
 
@@ -743,6 +753,7 @@ impl App {
             return;
         }
         self.close_panel();
+        self.leave_move_mode();
         self.moving = true;
         self.menu.reset();
         self.set_cursor_visible(true);
@@ -755,6 +766,39 @@ impl App {
         self.editing = false;
         self.editor.field = None;
         self.draw_menu();
+    }
+
+    fn open_panel_kind(&self) -> Option<PanelKind> {
+        if self.panel_open {
+            Some(PanelKind::Folders)
+        } else if self.editing {
+            Some(PanelKind::MoveEditor)
+        } else if self.moving {
+            Some(PanelKind::Move)
+        } else {
+            None
+        }
+    }
+
+    /// Opens a panel in place of the one that shows, or closes it when it's
+    /// the one that shows.
+    fn toggle_panel(&mut self, kind: PanelKind) {
+        if self.editing {
+            if self.editor.field.is_some() {
+                return self.notify("Finish the name first", true);
+            }
+            if self.editor_blocked() {
+                return;
+            }
+        }
+        let close = self.open_panel_kind() == Some(kind);
+        match kind {
+            PanelKind::Folders if close => self.close_panel(),
+            PanelKind::Folders => self.open_panel(),
+            PanelKind::Move | PanelKind::MoveEditor if close => self.leave_move_mode(),
+            PanelKind::Move => self.enter_move_mode(),
+            PanelKind::MoveEditor => self.open_editor(),
+        }
     }
 
     // ── move folder editor ───────────────────────────────────────────────
@@ -1572,6 +1616,13 @@ impl App {
                     gl.window.request_redraw();
                 }
             }
+            Step::Panel(_index) =>
+            {
+                #[cfg(target_os = "macos")]
+                if let Some(bar) = &self.menu_bar {
+                    bar.pick(_index);
+                }
+            }
             Step::Quit => el.exit(),
             Step::Wait(_) => {}
         }
@@ -1615,6 +1666,10 @@ impl ApplicationHandler<UserEvent> for App {
             eprintln!("slider: can't start: {e}");
             el.exit();
         }
+        #[cfg(target_os = "macos")]
+        {
+            self.menu_bar = MenuBar::install(self.proxy.clone());
+        }
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
@@ -1625,6 +1680,7 @@ impl ApplicationHandler<UserEvent> for App {
                     gl.window.request_redraw();
                 }
             }
+            UserEvent::TogglePanel(kind) => self.toggle_panel(kind),
             UserEvent::Picked(dialog, result) => {
                 self.picking = false;
                 match result {
@@ -1702,6 +1758,13 @@ impl ApplicationHandler<UserEvent> for App {
                 self.cursor_hide_at = None;
             } else {
                 self.set_cursor_visible(false);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let open = self.open_panel_kind();
+            if let Some(bar) = &mut self.menu_bar {
+                bar.show_open(open);
             }
         }
         let next = [
