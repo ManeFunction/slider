@@ -86,8 +86,8 @@ pub enum UserEvent {
     Redraw,
     /// A file dialog closed (with no paths when cancelled).
     Picked(Dialog, std::io::Result<Vec<PathBuf>>),
-    /// The collage with this number is done; `None` when there are no photos.
-    Collage(u64, Option<Vec<u8>>),
+    /// A part of the collage with this number is ready.
+    Collage(u64, collage::Part),
     /// An entry was picked in the menu bar.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Menu(MenuCommand),
@@ -1024,8 +1024,8 @@ impl App {
             };
             let proxy = self.proxy.clone();
             if let Some(b) = &mut self.backdrop {
-                b.show(request, move |id, picture| {
-                    let _ = proxy.send_event(UserEvent::Collage(id, picture));
+                b.show(request, move |id, part| {
+                    let _ = proxy.send_event(UserEvent::Collage(id, part));
                 });
             }
         }
@@ -1041,12 +1041,13 @@ impl App {
         self.request_redraw();
     }
 
-    fn show_collage(&mut self, id: u64, picture: Option<Vec<u8>>) {
-        let empty = picture.is_none();
+    fn show_collage(&mut self, id: u64, part: collage::Part) {
+        let empty = matches!(part, collage::Part::Empty);
+        let photo = matches!(part, collage::Part::Photo(..));
         let Some(backdrop) = &mut self.backdrop else {
             return;
         };
-        if !backdrop.take(id, picture) {
+        if !backdrop.take(id, part) || photo {
             return;
         }
         let (w, h) = self.size();
@@ -2018,7 +2019,7 @@ impl ApplicationHandler<UserEvent> for App {
         match event {
             UserEvent::Mpv => self.drain_mpv_events(el),
             UserEvent::Redraw => self.request_redraw(),
-            UserEvent::Collage(id, picture) => self.show_collage(id, picture),
+            UserEvent::Collage(id, part) => self.show_collage(id, part),
             UserEvent::Menu(command) => self.menu_command(command),
             UserEvent::Picked(dialog, result) => {
                 self.picking = false;
@@ -2088,6 +2089,9 @@ impl ApplicationHandler<UserEvent> for App {
             self.reload_library();
         }
         self.update_backdrop();
+        if let Some(b) = &mut self.backdrop {
+            b.animate(now);
+        }
         if self.toast.as_ref().is_some_and(|t| t.until <= now) {
             self.toast = None;
             self.draw_toast();
@@ -2115,6 +2119,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.toast.as_ref().map(|t| t.until),
             self.cursor_hide_at,
             self.blink.as_ref().map(|b| b.next_at),
+            self.backdrop.as_ref().and_then(Backdrop::next_frame),
             self.script.as_ref().map(|s| s.next_at),
         ]
         .into_iter()

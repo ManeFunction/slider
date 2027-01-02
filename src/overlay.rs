@@ -565,6 +565,62 @@ pub fn message(body: &str, width: f64, height: f64, font_size: f64) -> String {
     )
 }
 
+/// A box with rounded corners; `alpha` as in `rect`.
+fn rounded(r: menu::Rect, radius: f64, color: &str, alpha: u8) -> String {
+    let radius = radius.min(r.w / 2.0).min(r.h / 2.0);
+    // How far the handles of a Bézier quarter circle are from the corner.
+    let k = radius * 0.4477;
+    let (w, h) = (r.w, r.h);
+    // \p4 counts in 1/8 pixels.
+    let points = |points: &[(f64, f64)]| -> String {
+        let all: Vec<String> = points
+            .iter()
+            .map(|(x, y)| format!("{:.0} {:.0}", x * 8.0, y * 8.0))
+            .collect();
+        all.join(" ")
+    };
+    let side = |to, a, b, end| format!("l {} b {}", points(&[to]), points(&[a, b, end]));
+    format!(
+        "{{\\an7\\pos({:.0},{:.0})\\bord0\\shad0\\1c{color}\\1a&H{alpha:02X}&\\p4}}m {} {} {} {} {}{{\\p0}}",
+        r.x,
+        r.y,
+        points(&[(radius, 0.0)]),
+        side((w - radius, 0.0), (w - k, 0.0), (w, k), (w, radius)),
+        side((w, h - radius), (w, h - k), (w - k, h), (w - radius, h)),
+        side((radius, h), (k, h), (0.0, h - k), (0.0, h - radius)),
+        side((0.0, radius), (0.0, k), (k, 0.0), (radius, 0.0)),
+    )
+}
+
+/// A place in a collage whose photo isn't fully there yet.
+#[derive(Debug, Clone, Copy)]
+pub struct Placeholder {
+    pub rect: menu::Rect,
+    /// How bright it is now, 0 to 1.
+    pub glow: f64,
+    /// 1 hides what is behind it, 0 is invisible.
+    pub opacity: f64,
+}
+
+/// The places of a collage that wait for their photos.
+pub fn skeleton(places: &[Placeholder], radius: f64) -> String {
+    let events: Vec<String> = places
+        .iter()
+        .map(|p| {
+            let mix = |a: f64, b: f64| (a + (b - a) * p.glow.clamp(0.0, 1.0)).round() as u8;
+            let color = format!(
+                "&H{:02X}{:02X}{:02X}&",
+                mix(42.0, 70.0),
+                mix(36.0, 61.0),
+                mix(32.0, 54.0)
+            );
+            let alpha = ((1.0 - p.opacity.clamp(0.0, 1.0)) * 255.0).round() as u8;
+            rounded(p.rect, radius, &color, alpha)
+        })
+        .collect();
+    events.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

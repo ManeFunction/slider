@@ -81,7 +81,8 @@ you only need the keyboard to type names.
 you stay at the same place in it. The line above the list shows where the highlighted folder actually is on disk.
 
 While the editor is open, the screen shows a collage of random photos from the highlighted folder instead of the current
-file, so you can see what you are editing. For a category it takes photos from all of its folders. Videos are not
+file, so you can see what you are editing. The layout shows first, and each photo fades into its place as soon as it's
+loaded, so you don't have to wait for all of them. For a category it takes photos from all of its folders. Videos are not
 included for now, and a folder without photos just says so.
 
 - ↑ ↓ (or a click) pick an entry. **Enter** opens a category or renames a folder, and a click on a category that's

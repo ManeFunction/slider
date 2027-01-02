@@ -1,9 +1,9 @@
 //! The collage of random photos behind the move folder editor: which photos,
-//! how they are laid out, and the picture itself.
+//! how they are laid out, and the picture itself. It comes in parts, so the
+//! layout shows before the photos are decoded.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rand::seq::SliceRandom;
@@ -33,9 +33,28 @@ pub struct Request {
     pub size: (usize, usize),
 }
 
-/// Makes the collage as a binary PPM. `None` when the folders have no photos,
-/// or when `wanted` says that nobody waits for it any more.
-pub fn make(request: &Request, wanted: impl Fn() -> bool + Sync) -> Option<Vec<u8>> {
+/// What `make` hands over, in this order: `Empty` alone, or the layout and
+/// then every photo once, as they get ready.
+#[derive(Debug)]
+pub enum Part {
+    /// The folders have no photos.
+    Empty,
+    Layout(Layout),
+    /// The photo for the place with this number; `None` when it can't be read.
+    Photo(usize, Option<Tile>),
+}
+
+/// Where the photos go, in whole pixels.
+#[derive(Debug)]
+pub struct Layout {
+    pub places: Vec<Rect>,
+    /// How round the corners are.
+    pub radius: f64,
+}
+
+/// Makes the collage and gives its parts to `emit`. Stops early when `wanted`
+/// says that nobody waits for it any more.
+pub fn make(request: &Request, wanted: impl Fn() -> bool + Sync, emit: impl Fn(Part) + Sync) {
     let mut photos: Vec<(PathBuf, f64)> = Vec::new();
     for path in pick(&request.folders, &request.skip)
         .into_iter()
@@ -48,19 +67,25 @@ pub fn make(request: &Request, wanted: impl Fn() -> bool + Sync) -> Option<Vec<u
             photos.push((path, w as f64 / h as f64));
         }
     }
-    if photos.is_empty() || !wanted() {
-        return None;
+    if !wanted() {
+        return;
+    }
+    if photos.is_empty() {
+        return emit(Part::Empty);
     }
 
     let (w, h) = request.size;
     let gap = (w.min(h) as f64 * 0.008).round().max(2.0);
     let aspects: Vec<f64> = photos.iter().map(|p| p.1).collect();
-    let places = arrange(&aspects, w as f64, h as f64, gap);
+    let places: Vec<Rect> = arrange(&aspects, w as f64, h as f64, gap)
+        .into_iter()
+        .map(whole_pixels)
+        .collect();
+    emit(Part::Layout(Layout {
+        places: places.clone(),
+        radius: gap,
+    }));
 
-    let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
-    let start = out.len();
-    out.extend(BACKGROUND.iter().copied().cycle().take(w * h * 3));
-    let canvas = Mutex::new(&mut out[start..]);
     let next = AtomicUsize::new(0);
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get());
     std::thread::scope(|s| {
@@ -71,19 +96,29 @@ pub fn make(request: &Request, wanted: impl Fn() -> bool + Sync) -> Option<Vec<u
                     if i >= photos.len() || !wanted() {
                         return;
                     }
-                    let Some(tile) = Tile::load(&photos[i].0, places[i], gap) else {
-                        continue;
-                    };
-                    let mut canvas = canvas.lock().unwrap();
-                    for (i, row) in tile.rgb.chunks_exact(tile.w * 3).enumerate() {
-                        let at = ((tile.y + i) * w + tile.x) * 3;
-                        canvas[at..at + row.len()].copy_from_slice(row);
-                    }
+                    emit(Part::Photo(i, Tile::load(&photos[i].0, places[i], gap)));
                 }
             });
         }
     });
-    Some(out)
+}
+
+/// A collage without its photos yet, as a binary PPM.
+pub fn blank((w, h): (usize, usize)) -> Vec<u8> {
+    let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+    out.extend(BACKGROUND.iter().copied().cycle().take(w * h * 3));
+    out
+}
+
+/// Moves the edges to whole pixels, so neighbours keep their distance.
+fn whole_pixels(r: Rect) -> Rect {
+    let (x, y) = (r.x.round(), r.y.round());
+    Rect {
+        x,
+        y,
+        w: (r.x + r.w).round() - x,
+        h: (r.y + r.h).round() - y,
+    }
 }
 
 /// The photos of the folders in random order, taking turns between folders,
@@ -240,18 +275,33 @@ fn arrange(aspects: &[f64], w: f64, h: f64, gap: f64) -> Vec<Rect> {
 }
 
 /// A photo cropped to its place, with rounded corners.
-struct Tile {
+pub struct Tile {
     x: usize,
     y: usize,
     w: usize,
     rgb: Vec<u8>,
 }
 
+impl std::fmt::Debug for Tile {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "Tile({}, {}; {} wide)", self.x, self.y, self.w)
+    }
+}
+
 impl Tile {
+    /// Draws the photo into a picture made by `blank`, `width` pixels wide.
+    pub fn paste(&self, picture: &mut [u8], (width, height): (usize, usize)) {
+        let start = picture.len() - width * height * 3;
+        for (i, row) in self.rgb.chunks_exact(self.w * 3).enumerate() {
+            let at = start + ((self.y + i) * width + self.x) * 3;
+            picture[at..at + row.len()].copy_from_slice(row);
+        }
+    }
+
+    /// `place` is in whole pixels.
     fn load(path: &Path, place: Rect, radius: f64) -> Option<Tile> {
-        let (x, y) = (place.x.round() as usize, place.y.round() as usize);
-        let w = ((place.x + place.w).round() as usize).checked_sub(x)?;
-        let h = ((place.y + place.h).round() as usize).checked_sub(y)?;
+        let (x, y) = (place.x as usize, place.y as usize);
+        let (w, h) = (place.w as usize, place.h as usize);
         if w == 0 || h == 0 {
             return None;
         }
@@ -359,6 +409,34 @@ mod tests {
         assert_eq!(cover(&image, 2, 2, 0.0), [0, 255, 0].repeat(4));
         assert_eq!(coverage(0, 0, 100, 100, 10.0), 0.0);
         assert_eq!(coverage(99, 50, 100, 100, 10.0), 1.0);
+    }
+
+    #[test]
+    fn pastes_a_photo_into_its_place() {
+        let mut picture = blank((3, 2));
+        let tile = Tile {
+            x: 1,
+            y: 1,
+            w: 2,
+            rgb: vec![9; 6],
+        };
+        tile.paste(&mut picture, (3, 2));
+        let mut expected = b"P6\n3 2\n255\n".to_vec();
+        expected.extend(BACKGROUND.repeat(4));
+        expected.extend([9; 6]);
+        assert_eq!(picture, expected);
+    }
+
+    #[test]
+    fn a_folder_without_photos_is_empty() {
+        let request = Request {
+            folders: Vec::new(),
+            skip: HashSet::new(),
+            size: (100, 100),
+        };
+        let parts = std::sync::Mutex::new(Vec::new());
+        make(&request, || true, |p| parts.lock().unwrap().push(p));
+        assert!(matches!(parts.into_inner().unwrap()[..], [Part::Empty]));
     }
 
     #[test]
