@@ -53,6 +53,7 @@ pub fn header() -> Line {
         hints::plain("Sources   ↑↓ · Enter subfolders"),
         hints::button("[A]dd", KeyCode::KeyA),
         hints::button("⌫ remove", KeyCode::Backspace),
+        hints::button("[P]review", KeyCode::KeyP),
         hints::close_button(),
     ]
 }

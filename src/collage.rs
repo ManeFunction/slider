@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use rand::RngExt;
 use rand::seq::SliceRandom;
 
 use crate::files;
@@ -14,14 +15,14 @@ use crate::menu::Rect;
 use crate::sources::Source;
 
 /// Photos in a collage, at most.
-const PHOTOS: usize = 12;
+pub const PHOTOS: usize = 12;
 /// Files opened to find them: some may be broken or unsupported.
 const TRIES: usize = PHOTOS * 3;
 /// Random arrangements compared to find a good one.
 const ARRANGEMENTS: usize = 3000;
 /// How far a photo's place may be off its own proportions (the rest is cropped).
 const MAX_CROP: f64 = 1.2;
-const BACKGROUND: [u8; 3] = [0x14, 0x16, 0x1A];
+pub const BACKGROUND: [u8; 3] = [0x14, 0x16, 0x1A];
 
 /// What a collage is made of; a new one is made only when this changes.
 #[derive(Debug, Clone, PartialEq)]
@@ -111,7 +112,7 @@ pub fn blank((w, h): (usize, usize)) -> Vec<u8> {
 }
 
 /// Moves the edges to whole pixels, so neighbours keep their distance.
-fn whole_pixels(r: Rect) -> Rect {
+pub fn whole_pixels(r: Rect) -> Rect {
     let (x, y) = (r.x.round(), r.y.round());
     Rect {
         x,
@@ -154,7 +155,7 @@ fn pick(folders: &[Source], skip: &HashSet<PathBuf>) -> Vec<PathBuf> {
 }
 
 /// Photos side by side or one above another, down to single ones.
-enum Tree {
+pub enum Tree {
     Photo(usize),
     Split {
         side_by_side: bool,
@@ -165,16 +166,16 @@ enum Tree {
 }
 
 impl Tree {
-    fn random(photos: &[usize], aspects: &[f64]) -> Tree {
+    pub fn random(photos: &[usize], aspects: &[f64], rng: &mut impl RngExt) -> Tree {
         if let [one] = photos {
             return Tree::Photo(*one);
         }
         let n = photos.len();
-        let at = rand::random_range((n / 3).max(1)..=(n - (n / 3).max(1)));
-        let a = Tree::random(&photos[..at], aspects);
-        let b = Tree::random(&photos[at..], aspects);
+        let at = rng.random_range((n / 3).max(1)..=(n - (n / 3).max(1)));
+        let a = Tree::random(&photos[..at], aspects, rng);
+        let b = Tree::random(&photos[at..], aspects, rng);
         let (aa, ba) = (a.aspect(aspects), b.aspect(aspects));
-        let side_by_side = rand::random::<bool>();
+        let side_by_side = rng.random::<bool>();
         Tree::Split {
             side_by_side,
             parts: Box::new((a, b)),
@@ -186,14 +187,15 @@ impl Tree {
         }
     }
 
-    fn aspect(&self, aspects: &[f64]) -> f64 {
+    /// Width / height at which no photo is cropped.
+    pub fn aspect(&self, aspects: &[f64]) -> f64 {
         match self {
             Tree::Photo(i) => aspects[*i],
             Tree::Split { aspect, .. } => *aspect,
         }
     }
 
-    fn place(&self, r: Rect, gap: f64, aspects: &[f64], out: &mut [Rect]) {
+    pub fn place(&self, r: Rect, gap: f64, aspects: &[f64], out: &mut [Rect]) {
         match self {
             Tree::Photo(i) => out[*i] = r,
             Tree::Split {
@@ -243,7 +245,7 @@ fn arrange(aspects: &[f64], w: f64, h: f64, gap: f64) -> Vec<Rect> {
     let mut best = (f64::INFINITY, Vec::new());
     for _ in 0..ARRANGEMENTS {
         order.shuffle(&mut rng);
-        let tree = Tree::random(&order, aspects);
+        let tree = Tree::random(&order, aspects, &mut rng);
         // Too wide or too tall for the screen: leave room around it.
         let aspect = tree.aspect(aspects);
         let area_w = full_w.min(full_h * aspect * MAX_CROP);
@@ -278,8 +280,8 @@ fn arrange(aspects: &[f64], w: f64, h: f64, gap: f64) -> Vec<Rect> {
 pub struct Tile {
     x: usize,
     y: usize,
-    w: usize,
-    rgb: Vec<u8>,
+    pub w: usize,
+    pub rgb: Vec<u8>,
 }
 
 impl std::fmt::Debug for Tile {
@@ -289,6 +291,10 @@ impl std::fmt::Debug for Tile {
 }
 
 impl Tile {
+    pub fn h(&self) -> usize {
+        self.rgb.len() / 3 / self.w
+    }
+
     /// Draws the photo into a picture made by `blank`, `width` pixels wide.
     pub fn paste(&self, picture: &mut [u8], (width, height): (usize, usize)) {
         let start = picture.len() - width * height * 3;
@@ -299,7 +305,7 @@ impl Tile {
     }
 
     /// `place` is in whole pixels.
-    fn load(path: &Path, place: Rect, radius: f64) -> Option<Tile> {
+    pub fn load(path: &Path, place: Rect, radius: f64) -> Option<Tile> {
         let (x, y) = (place.x as usize, place.y as usize);
         let (w, h) = (place.w as usize, place.h as usize);
         if w == 0 || h == 0 {

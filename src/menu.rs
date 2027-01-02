@@ -285,7 +285,7 @@ impl MoveMenu {
 }
 
 /// A rectangle in window pixels.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Rect {
     pub x: f64,
     pub y: f64,

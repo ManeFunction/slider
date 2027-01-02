@@ -1,6 +1,6 @@
 //! The window, the libmpv player inside it, and all input handling.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::ffi::{CString, c_void};
 use std::num::NonZeroU32;
@@ -32,15 +32,18 @@ use crate::config::{self, RawNode};
 use crate::editor::Editor;
 use crate::files::{self, Dialog, Moved};
 use crate::heif::{self, HeifProtocol};
-use crate::hints::{self, Press};
+use crate::hints::{self, Placed, Press};
 use crate::keys;
 use crate::library::Library;
 use crate::measure;
-use crate::menu::{self, Choice, Layout, MenuNode, MoveMenu};
+use crate::menu::{self, Choice, Layout, MenuNode, MoveMenu, Rect};
 #[cfg(target_os = "macos")]
 use crate::menubar::MenuBar;
 use crate::menubar::MenuCommand;
+use crate::mosaic::{Direction, Screen};
 use crate::overlay::{self, Caret, Labels};
+use crate::painter::Painter;
+use crate::preview::{self, Preview};
 use crate::selftest::{Script, Step};
 use crate::sources::{self, Hit, Panel, PanelLayout, Row, Source};
 use crate::state::{self, State};
@@ -69,6 +72,8 @@ pub struct Settings {
     pub show_info: bool,
     pub show_counter: bool,
     pub show_path: bool,
+    /// The preview scrolls down, not across.
+    pub preview_down: bool,
     pub font: String,
     /// Where the session is saved.
     pub state_path: PathBuf,
@@ -88,6 +93,8 @@ pub enum UserEvent {
     Picked(Dialog, std::io::Result<Vec<PathBuf>>),
     /// A part of the collage with this number is ready.
     Collage(u64, collage::Part),
+    /// Files of the preview with this number were read.
+    Preview(u64, preview::Part),
     /// An entry was picked in the menu bar.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Menu(MenuCommand),
@@ -100,11 +107,19 @@ const OVERLAY_MESSAGE: &str = "4";
 const OVERLAY_PANEL: &str = "5";
 const OVERLAY_COUNTER: &str = "6";
 const OVERLAY_PATH: &str = "7";
+/// These two are only on the backdrop's player.
+const OVERLAY_PREVIEW: &str = "8";
+const OVERLAY_PHOTO: &str = "9";
 
 const TOAST_TIME: Duration = Duration::from_millis(1800);
 const ERROR_TIME: Duration = Duration::from_secs(6);
 const CURSOR_IDLE: Duration = Duration::from_secs(2);
 const CARET_BLINK: Duration = Duration::from_millis(530);
+/// The longest wait between two frames while the preview moves.
+const PREVIEW_FRAME: Duration = Duration::from_millis(8);
+
+/// How far one step of a mouse wheel scrolls the preview, in points.
+const WHEEL_STEP: f64 = 100.0;
 
 struct Gl {
     window: Window,
@@ -116,6 +131,14 @@ struct Gl {
 struct Blink {
     on: bool,
     next_at: Instant,
+}
+
+/// The line above the preview, as it is on screen.
+struct PreviewHeader {
+    area: Rect,
+    hints: Vec<Placed>,
+    /// What it and the label of the highlighted photo say.
+    texts: (String, Option<String>),
 }
 
 struct Toast {
@@ -138,6 +161,16 @@ pub struct App {
     editor: Editor,
     /// Covers the slideshow while folders are edited; made on first use.
     backdrop: Option<Backdrop>,
+    /// The slideshow is paused behind the backdrop or the preview.
+    waiting: bool,
+    /// All photos of a folder, opened from the folders panel and shown in its
+    /// place. The backdrop's player draws the text over them.
+    preview: Option<Preview>,
+    preview_header: Option<PreviewHeader>,
+    /// The number of the last preview, for telling late answers.
+    previews: u64,
+    /// Draws the preview; made on first use.
+    painter: Option<Painter>,
     /// Set while a name is typed; `None` makes the next draw start it anew.
     blink: Option<Blink>,
     /// Where the menu or the editor is on screen.
@@ -153,9 +186,10 @@ pub struct App {
     picking: bool,
     /// Pixel scrolling (trackpads) left over from the last wheel event.
     wheel: f64,
-    undo: Vec<Moved>,
+    /// Files that were moved together are undone together.
+    undo: Vec<Vec<Moved>>,
     /// Moves taken back; a new move drops them.
-    redo: Vec<Moved>,
+    redo: Vec<Vec<Moved>>,
     toast: Option<Toast>,
     show_info: bool,
     show_counter: bool,
@@ -199,6 +233,11 @@ impl App {
             editing: false,
             editor: Editor::default(),
             backdrop: None,
+            waiting: false,
+            preview: None,
+            preview_header: None,
+            previews: 0,
+            painter: None,
             blink: None,
             layout: None,
             panel_open: false,
@@ -377,6 +416,9 @@ impl App {
                 ("force-window", "yes"),
                 ("osd-level", "0"),
                 ("image-display-duration", "inf"),
+                // See-through where nothing is drawn: the preview is behind.
+                ("background", "color"),
+                ("background-color", "#00000000"),
             ] {
                 init.set_option(k, v)?;
             }
@@ -510,6 +552,7 @@ impl App {
             show_info: Some(self.show_info),
             show_counter: Some(self.show_counter),
             show_path: Some(self.show_path),
+            preview_scrolls_down: Some(self.settings.preview_down),
             last_file: current,
             last_index,
             sources: if self.settings.save_sources {
@@ -733,9 +776,62 @@ impl App {
         self.overlay(OVERLAY_PANEL, Some(&ass));
     }
 
+    /// The line above the preview and the label of the highlighted photo.
+    fn draw_preview(&mut self) {
+        let Some(mpv) = self.backdrop.as_ref().map(|b| b.mpv) else {
+            return;
+        };
+        let Some(preview) = &self.preview else {
+            if self.preview_header.take().is_some() {
+                for id in [OVERLAY_PREVIEW, OVERLAY_PHOTO, OVERLAY_MESSAGE] {
+                    self.overlay_on(mpv, id, None);
+                }
+            }
+            return;
+        };
+        let texts = (preview.title(), preview.details());
+        let (fs, (w, h)) = (self.font_size(), self.size());
+        let labels = self.labels();
+        let measure = |text: &str, fs: f64| labels.text_width(text, fs);
+        let line = vec![
+            hints::plain(format!("{}   Space select", texts.0)),
+            hints::button("[D]elete", KeyCode::KeyD),
+            if self.settings.preview_down {
+                hints::button("Scroll [H]orizontally", KeyCode::KeyH)
+            } else {
+                hints::button("Scroll [V]ertically", KeyCode::KeyV)
+            },
+            hints::close_button(),
+        ];
+        let (pad, row_h) = (fs * 0.7, fs * 1.6);
+        let lines = [line];
+        let area = Rect {
+            x: fs,
+            y: fs,
+            w: hints::box_width(&lines, pad, row_h, fs * 0.8, &measure),
+            h: row_h,
+        };
+        let placed = hints::place(&lines, area, pad, fs * 0.8, &measure);
+        self.hover = hints::hit(&placed, self.pointer.x, self.pointer.y);
+        let header = overlay::preview_header(area, &placed, fs * 0.8, self.hover);
+        let photo = texts.1.as_ref().map(|t| labels.corner(t, 0, w - fs * 2.0));
+        let message = preview
+            .is_empty()
+            .then(|| overlay::message("No photos here", w, h, fs));
+        self.overlay_on(mpv, OVERLAY_PREVIEW, Some(&header));
+        self.overlay_on(mpv, OVERLAY_PHOTO, photo.as_deref());
+        self.overlay_on(mpv, OVERLAY_MESSAGE, message.as_deref());
+        self.preview_header = Some(PreviewHeader {
+            area,
+            hints: placed,
+            texts,
+        });
+    }
+
     fn redraw_overlays(&mut self) {
         self.draw_menu();
         self.draw_panel();
+        self.draw_preview();
         self.draw_toast();
         self.draw_status();
         self.draw_message();
@@ -762,8 +858,21 @@ impl App {
         let (w, h) = (size.width as i32, size.height as i32);
         // While the backdrop is on both players draw, the visible one last: a
         // player whose frames nobody takes gets stuck.
-        let backdrop = self.backdrop.as_ref().filter(|b| b.is_on());
+        let unit = self.font_size();
+        let previewing = self.preview.is_some();
+        let backdrop = self.backdrop.as_ref().filter(|b| b.is_on() || previewing);
         let drawn = match backdrop {
+            Some(b)
+                if let (Some(preview), Some(painter)) = (&mut self.preview, &mut self.painter) =>
+            {
+                let _ = render.render::<()>(0, w, h, true);
+                let mut drawn = Ok(());
+                painter.fill_layer((w, h), |framebuffer| {
+                    drawn = b.render.render::<()>(framebuffer, w, h, false);
+                });
+                painter.frame((w, h), |p| preview.draw(p, unit, Instant::now()));
+                drawn
+            }
             Some(b) if b.covers() => {
                 let _ = render.render::<()>(0, w, h, true);
                 b.render.render::<()>(0, w, h, true)
@@ -868,6 +977,7 @@ impl App {
             return;
         }
         self.close_panel();
+        self.end_preview();
         self.leave_move_mode();
         self.moving = true;
         self.menu.reset();
@@ -949,6 +1059,7 @@ impl App {
             (Vec::new(), 0)
         };
         self.close_panel();
+        self.end_preview();
         self.leave_move_mode();
         self.editor.start(open, cursor);
         self.editing = true;
@@ -969,11 +1080,12 @@ impl App {
         self.draw_toast();
     }
 
-    /// Whether a collage takes the place of the slideshow: in the editor, and
-    /// in the folders panel once it has folders.
+    /// Whether something takes the place of the slideshow: the preview, or a
+    /// collage in the editor and in the folders panel once it has folders.
     fn slideshow_waits(&self) -> bool {
-        self.backdrop.is_some()
-            && (self.editing || (self.panel_open && !self.settings.sources.is_empty()))
+        self.preview.is_some()
+            || self.backdrop.is_some()
+                && (self.editing || (self.panel_open && !self.settings.sources.is_empty()))
     }
 
     /// The folders whose photos the collage shows.
@@ -1005,8 +1117,7 @@ impl App {
     /// size. The slideshow waits while it's covered.
     fn update_backdrop(&mut self) {
         let waits = self.slideshow_waits();
-        let was_on = self.backdrop.as_ref().is_some_and(Backdrop::is_on);
-        if waits {
+        if waits && self.preview.is_none() {
             let Some(size) = self.gl.as_ref().map(|g| g.window.inner_size()) else {
                 return;
             };
@@ -1028,13 +1139,13 @@ impl App {
                     let _ = proxy.send_event(UserEvent::Collage(id, part));
                 });
             }
-        }
-        if waits == was_on {
-            return;
-        }
-        if !waits && let Some(b) = &mut self.backdrop {
+        } else if let Some(b) = self.backdrop.as_mut().filter(|b| b.is_on()) {
             b.hide();
         }
+        if waits == self.waiting {
+            return;
+        }
+        self.waiting = waits;
         if let Some(mpv) = self.mpv {
             let _ = mpv.set_property("pause", self.paused || waits);
         }
@@ -1056,6 +1167,171 @@ impl App {
             self.overlay_on(b.mpv, OVERLAY_MESSAGE, ass.as_deref());
         }
         self.request_redraw();
+    }
+
+    // ── preview ──────────────────────────────────────────────────────────
+
+    /// Opens the preview of the folder highlighted in the panel.
+    fn open_preview(&mut self) {
+        if self.settings.sources.is_empty() {
+            return self.notify("No folders to preview yet", true);
+        }
+        self.start_preview(self.collage_folders());
+    }
+
+    fn start_preview(&mut self, folders: Vec<Source>) {
+        self.need_backdrop();
+        if self.backdrop.is_none() {
+            return;
+        }
+        if self.painter.is_none() {
+            match self.display.as_ref().map(Painter::new) {
+                Some(Ok(p)) => self.painter = Some(p),
+                Some(Err(e)) => return self.notify(&format!("Can't show the preview: {e}"), true),
+                None => return,
+            }
+        }
+        self.close_panel();
+        self.end_preview();
+        self.previews += 1;
+        let (id, proxy) = (self.previews, self.proxy.clone());
+        let threads = std::thread::available_parallelism().map_or(2, |n| n.get());
+        self.preview = Some(Preview::new(
+            folders,
+            self.settings.skip.clone(),
+            self.preview_screen(),
+            threads,
+            move |part| {
+                let _ = proxy.send_event(UserEvent::Preview(id, part));
+            },
+        ));
+        self.set_cursor_visible(true);
+        self.draw_preview();
+    }
+
+    fn end_preview(&mut self) {
+        let Some(preview) = self.preview.take() else {
+            return;
+        };
+        if let Some(painter) = &self.painter {
+            preview.close(painter);
+        }
+        self.draw_preview();
+        self.request_redraw();
+    }
+
+    /// Goes back to the folders panel, to the same row.
+    fn leave_preview(&mut self) {
+        self.end_preview();
+        self.show_panel();
+    }
+
+    fn preview_screen(&self) -> Screen {
+        let ((w, h), fs) = (self.size(), self.font_size());
+        Screen {
+            w,
+            h,
+            top: (fs * 3.2).round(),
+            bottom: (fs * 2.6).round(),
+            direction: if self.settings.preview_down {
+                Direction::Down
+            } else {
+                Direction::Across
+            },
+        }
+    }
+
+    fn update_preview(&mut self, now: Instant) {
+        let screen = self.preview_screen();
+        let Some(preview) = &mut self.preview else {
+            return;
+        };
+        if !preview.step(screen, now) {
+            return;
+        }
+        let texts = (preview.title(), preview.details());
+        if self
+            .preview_header
+            .as_ref()
+            .is_none_or(|h| h.texts != texts)
+        {
+            self.draw_preview();
+        }
+        self.request_redraw();
+    }
+
+    fn preview_key(&mut self, code: KeyCode) {
+        let Some(preview) = &mut self.preview else {
+            return;
+        };
+        match code {
+            KeyCode::Escape => {
+                if !preview.clear_selection() {
+                    self.leave_preview();
+                }
+            }
+            KeyCode::KeyP | KeyCode::KeyO => self.leave_preview(),
+            KeyCode::Space => preview.toggle(),
+            KeyCode::ArrowLeft => preview.step_to(-1.0, 0.0),
+            KeyCode::ArrowRight => preview.step_to(1.0, 0.0),
+            KeyCode::ArrowUp => preview.step_to(0.0, -1.0),
+            KeyCode::ArrowDown => preview.step_to(0.0, 1.0),
+            KeyCode::PageUp => preview.step_page(-1.0),
+            KeyCode::PageDown => preview.step_page(1.0),
+            KeyCode::Home => preview.go_to_first(),
+            KeyCode::End => preview.go_to_last(),
+            KeyCode::KeyD | KeyCode::Delete => self.trash_previewed(),
+            KeyCode::KeyV => self.turn_preview(true),
+            KeyCode::KeyH => self.turn_preview(false),
+            KeyCode::KeyF => self.toggle_fullscreen(),
+            _ => {}
+        }
+    }
+
+    /// Makes the preview scroll down or across.
+    fn turn_preview(&mut self, down: bool) {
+        if self.settings.preview_down == down {
+            return;
+        }
+        self.settings.preview_down = down;
+        let screen = self.preview_screen();
+        if let Some(preview) = &mut self.preview {
+            preview.step(screen, Instant::now());
+            preview.reveal_cursor();
+        }
+        self.draw_preview();
+    }
+
+    /// Moves the photos selected in the preview to the Trash, or the
+    /// highlighted one.
+    fn trash_previewed(&mut self) {
+        let files = self.preview.as_ref().map(Preview::picked);
+        let files = files.unwrap_or_default();
+        if files.is_empty() {
+            return;
+        }
+        let (moved, errors) = self.take_away(files, true, files::trash);
+        self.forget_previewed(&moved);
+        if let Some((_, e)) = errors.first() {
+            let n = errors.len();
+            self.notify(
+                &format!("Can't move {} to Trash: {e}", photos_text(n)),
+                true,
+            );
+        } else {
+            self.notify(&format!("Moved to Trash: {}", moved_text(&moved)), false);
+        }
+        if !moved.is_empty() {
+            self.undo.push(moved);
+            self.redo.clear();
+        }
+    }
+
+    /// Takes moved files out of the preview.
+    fn forget_previewed(&mut self, moved: &[Moved]) {
+        if let Some(preview) = &mut self.preview {
+            preview.remove(&moved.iter().map(|m| m.from.as_path()).collect());
+        }
     }
 
     fn request_redraw(&self) {
@@ -1263,6 +1539,17 @@ impl App {
     // ── sources ──────────────────────────────────────────────────────────
 
     fn open_panel(&mut self) {
+        self.end_preview();
+        self.show_panel();
+        if !self.settings.save_sources {
+            self.notify(
+                "Folders from the command line: changes last for this run only",
+                false,
+            );
+        }
+    }
+
+    fn show_panel(&mut self) {
         self.leave_move_mode();
         self.panel_open = true;
         self.panel
@@ -1272,12 +1559,6 @@ impl App {
         self.set_cursor_visible(true);
         self.need_backdrop();
         self.draw_panel();
-        if !self.settings.save_sources {
-            self.notify(
-                "Folders from the command line: changes last for this run only",
-                false,
-            );
-        }
     }
 
     fn close_panel(&mut self) {
@@ -1463,13 +1744,13 @@ impl App {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 let place = self.settings.library.remove(&from).unwrap_or(0);
-                self.undo.push(Moved {
+                self.undo.push(vec![Moved {
                     from,
                     to,
                     index,
                     place,
                     trashed: true,
-                });
+                }]);
                 self.redo.clear();
                 self.command("playlist-remove", &["current"]);
                 self.notify(&format!("Moved to Trash: {name}"), false);
@@ -1490,13 +1771,13 @@ impl App {
         match files::move_into(&from, dir) {
             Ok(to) => {
                 let place = self.settings.library.remove(&from).unwrap_or(0);
-                self.undo.push(Moved {
+                self.undo.push(vec![Moved {
                     from,
                     to,
                     index,
                     place,
                     trashed: false,
-                });
+                }]);
                 self.redo.clear();
                 self.command("playlist-remove", &["current"]);
                 self.notify(&format!("→ {}", trail.join(" › ")), false);
@@ -1505,95 +1786,164 @@ impl App {
         }
     }
 
-    fn undo_move(&mut self) {
-        let Some(m) = self.undo.pop() else {
-            self.notify("Nothing to undo", false);
-            return;
-        };
-        if let Err(e) = files::move_back(&m) {
-            self.notify(&format!("Can't undo: {e}"), true);
-            self.undo.push(m);
-            return;
-        }
-        let count = self
-            .mpv
-            .and_then(|m| m.get_property::<i64>("playlist-count").ok())
-            .unwrap_or(0);
-        self.settings.library.insert(m.place, m.from.clone());
-        let index = m.index.clamp(0, count).to_string();
-        self.command("loadfile", &[&heif::url(&m.from), "insert-at", &index]);
-        self.command("playlist-play-index", &[&index]);
-        if self.empty {
-            self.empty = false;
-            self.draw_message();
-        }
-        let name = m
-            .from
-            .file_name()
-            .map(|n| n.to_string_lossy())
-            .unwrap_or_default();
-        let dir = m
-            .from
-            .parent()
-            .and_then(Path::file_name)
-            .map(|n| n.to_string_lossy())
-            .unwrap_or_default();
-        self.notify(&format!("Undone: {name} is back in {dir}"), false);
-        self.redo.push(m);
-    }
-
-    /// Moves the file of the last undone move again, also when another one is
-    /// on screen by now.
-    fn redo_move(&mut self) {
-        // Never take away a file that a collage covers.
-        if self.slideshow_waits() {
-            return self.notify("Close the folders panel first", true);
-        }
-        let Some(m) = self.redo.pop() else {
-            return self.notify("Nothing to redo", false);
-        };
-        let to = match files::move_again(&m) {
-            Ok(to) => to,
-            Err(e) => {
-                self.notify(&format!("Can't redo: {e}"), true);
-                self.redo.push(m);
-                return;
+    /// Moves files away with `act` and takes them out of the slideshow, which
+    /// goes on to the next one if it was at one of them. Returns what was
+    /// moved, in the order of moving, and the files that were not.
+    fn take_away(
+        &mut self,
+        files: Vec<PathBuf>,
+        trashed: bool,
+        act: impl Fn(&Path) -> std::io::Result<PathBuf>,
+    ) -> (Vec<Moved>, Vec<(PathBuf, std::io::Error)>) {
+        let indices = self.playlist_indices(&files);
+        let count = self.playlist_count();
+        let mut files: Vec<(Option<i64>, PathBuf)> = files
+            .into_iter()
+            .map(|f| (indices.get(&f).copied(), f))
+            .collect();
+        // From the end, so the numbers of the others stay as they are.
+        files.sort_by_key(|f| std::cmp::Reverse(f.0));
+        let (mut moved, mut errors) = (Vec::new(), Vec::new());
+        for (index, from) in files {
+            match act(&from) {
+                Ok(to) => {
+                    let library = &mut self.settings.library;
+                    let place = library.remove(&from).unwrap_or(library.len());
+                    if let Some(i) = index {
+                        self.command("playlist-remove", &[&i.to_string()]);
+                    }
+                    moved.push(Moved {
+                        from,
+                        to,
+                        index: index.unwrap_or(count),
+                        place,
+                        trashed,
+                    });
+                }
+                Err(e) => errors.push((from, e)),
             }
-        };
-        let place = self.settings.library.remove(&m.from).unwrap_or(m.place);
-        let index = self.playlist_index(&m.from);
-        if let Some(i) = index {
-            self.command("playlist-remove", &[&i.to_string()]);
+        }
+        if self.settings.library.is_empty() && !self.empty {
+            self.empty = true;
+            self.draw_message();
         }
         // The counter changes even when the file on screen stays.
         self.draw_status();
-        let name = |p: Option<&Path>| {
-            p.and_then(Path::file_name)
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        };
-        let dir = if m.trashed {
-            "Trash".into()
-        } else {
-            name(to.parent())
-        };
-        self.notify(&format!("Redone: {} → {dir}", name(Some(&m.from))), false);
-        self.undo.push(Moved {
-            to,
-            index: index.unwrap_or(m.index),
-            place,
-            ..m
-        });
+        (moved, errors)
     }
 
-    /// Where a file stands in mpv's playlist.
-    fn playlist_index(&self, file: &Path) -> Option<i64> {
-        let mpv = self.mpv?;
-        let count = mpv.get_property::<i64>("playlist-count").ok()?;
-        (0..count).find(|i| {
-            mpv.get_property::<String>(&format!("playlist/{i}/filename"))
-                .is_ok_and(|p| heif::path_of(&p) == file)
-        })
+    fn undo_move(&mut self) {
+        let Some(group) = self.undo.pop() else {
+            self.notify("Nothing to undo", false);
+            return;
+        };
+        let (mut back, mut stuck) = (Vec::new(), Vec::new());
+        let mut error = None;
+        // The last one first, so each finds the place it had.
+        for m in group.into_iter().rev() {
+            if let Err(e) = files::move_back(&m) {
+                error = error.or(Some(e));
+                stuck.push(m);
+                continue;
+            }
+            self.settings.library.insert(m.place, m.from.clone());
+            let index = m.index.clamp(0, self.playlist_count()).to_string();
+            self.command("loadfile", &[&heif::url(&m.from), "insert-at", &index]);
+            back.push((m, index));
+        }
+        if !stuck.is_empty() {
+            stuck.reverse();
+            self.undo.push(stuck);
+        }
+        // The preview hides the slideshow, so that stays where it is.
+        if let Some((_, index)) = back.first()
+            && (self.preview.is_none() || self.empty)
+        {
+            self.command("playlist-play-index", &[index]);
+        }
+        if self.empty && !back.is_empty() {
+            self.empty = false;
+            self.draw_message();
+        }
+        self.draw_status();
+        let back: Vec<Moved> = back.into_iter().map(|b| b.0).rev().collect();
+        if let Some(preview) = &mut self.preview {
+            let paths = back.iter().map(|m| m.from.as_path()).collect();
+            if !preview.restore(&paths) {
+                let folders = preview.folders().to_vec();
+                self.start_preview(folders);
+            }
+        }
+        if let Some(e) = error {
+            self.notify(&format!("Can't undo: {e}"), true);
+        } else if let [m] = &back[..] {
+            let dir = m.from.parent().map(file_name).unwrap_or_default();
+            let text = format!("Undone: {} is back in {dir}", file_name(&m.from));
+            self.notify(&text, false);
+        } else {
+            self.notify(&format!("Undone: {} are back", moved_text(&back)), false);
+        }
+        if !back.is_empty() {
+            self.redo.push(back);
+        }
+    }
+
+    /// Moves the files of the last undone move again, also when another one is
+    /// on screen by now.
+    fn redo_move(&mut self) {
+        // Never take away a file that a collage covers.
+        if self.slideshow_waits() && self.preview.is_none() {
+            return self.notify("Close the folders panel first", true);
+        }
+        let Some(group) = self.redo.pop() else {
+            return self.notify("Nothing to redo", false);
+        };
+        // Files that were moved together went to the same folder.
+        let like = group[0].clone();
+        let files = group.iter().map(|m| m.from.clone()).collect();
+        let (moved, errors) = self.take_away(files, like.trashed, |file| {
+            files::move_again(&Moved {
+                from: file.to_path_buf(),
+                ..like.clone()
+            })
+        });
+        self.forget_previewed(&moved);
+        if let Some((_, e)) = errors.first() {
+            self.notify(&format!("Can't redo: {e}"), true);
+            let failed = |m: &Moved| errors.iter().any(|(from, _)| *from == m.from);
+            self.redo.push(group.into_iter().filter(failed).collect());
+        } else {
+            let dir = if like.trashed {
+                "Trash".into()
+            } else {
+                moved[0].to.parent().map(file_name).unwrap_or_default()
+            };
+            self.notify(&format!("Redone: {} → {dir}", moved_text(&moved)), false);
+        }
+        if !moved.is_empty() {
+            self.undo.push(moved);
+        }
+    }
+
+    fn playlist_count(&self) -> i64 {
+        self.mpv
+            .and_then(|m| m.get_property("playlist-count").ok())
+            .unwrap_or(0)
+    }
+
+    /// Where files stand in mpv's playlist.
+    fn playlist_indices(&self, files: &[PathBuf]) -> HashMap<PathBuf, i64> {
+        let wanted: HashSet<&PathBuf> = files.iter().collect();
+        let Some(mpv) = self.mpv else {
+            return HashMap::new();
+        };
+        (0..self.playlist_count())
+            .filter_map(|i| {
+                let url = mpv.get_property::<String>(&format!("playlist/{i}/filename"));
+                let path = heif::path_of(&url.ok()?);
+                wanted.contains(&path).then_some((path, i))
+            })
+            .collect()
     }
 
     fn set_cursor_visible(&mut self, visible: bool) {
@@ -1648,7 +1998,9 @@ impl App {
 
     /// The button of the open panel that is under the pointer.
     fn button_at_pointer(&self) -> Option<Press> {
-        let placed = if self.panel_open {
+        let placed = if self.preview.is_some() {
+            &self.preview_header.as_ref()?.hints
+        } else if self.panel_open {
             &self.panel_layout.as_ref()?.hints
         } else {
             &self.layout.as_ref()?.hints
@@ -1667,6 +2019,8 @@ impl App {
                 | KeyCode::Minus
                 | KeyCode::NumpadAdd
                 | KeyCode::NumpadSubtract
+                | KeyCode::PageUp
+                | KeyCode::PageDown
         );
         if repeat && !repeatable {
             return;
@@ -1679,6 +2033,9 @@ impl App {
                 KeyCode::KeyZ => self.undo(),
                 KeyCode::ArrowLeft if waits => {}
                 KeyCode::ArrowLeft => self.go_to_start(),
+                KeyCode::Backspace | KeyCode::Delete if self.preview.is_some() => {
+                    self.trash_previewed()
+                }
                 // Never delete a file that a collage covers.
                 KeyCode::Backspace | KeyCode::Delete if waits => {}
                 KeyCode::Backspace | KeyCode::Delete => self.trash_current(),
@@ -1690,6 +2047,13 @@ impl App {
         }
         if !self.mods.is_empty() && !self.mods.shift_key() {
             return;
+        }
+
+        if self.preview.is_some() {
+            return match code {
+                KeyCode::KeyQ => el.exit(),
+                _ => self.preview_key(code),
+            };
         }
 
         // Keys that work the same everywhere, unless the slideshow waits
@@ -1730,9 +2094,10 @@ impl App {
                 KeyCode::Enter | KeyCode::NumpadEnter => return self.activate_row(),
                 KeyCode::KeyA => return self.ask(Dialog::Sources),
                 KeyCode::KeyE => return self.toggle_exclude_targets(),
+                KeyCode::KeyP => return self.open_preview(),
                 KeyCode::Backspace | KeyCode::Delete => return self.remove_at_cursor(),
                 // These are about the file on screen, which the collage covers.
-                KeyCode::KeyD | KeyCode::KeyI | KeyCode::KeyN | KeyCode::KeyP if waits => return,
+                KeyCode::KeyD | KeyCode::KeyI | KeyCode::KeyN if waits => return,
                 // Other keys (S, F, M, Q…) work as they do outside the panel.
                 _ => {}
             }
@@ -1800,10 +2165,16 @@ impl App {
     }
 
     fn on_pointer_moved(&mut self, pos: PhysicalPosition<f64>) {
+        let moved = self.pointer != pos;
         self.pointer = pos;
         self.set_cursor_visible(true);
+        if moved {
+            self.point_in_preview();
+        }
         if self.button_at_pointer() != self.hover {
-            if self.panel_open {
+            if self.preview.is_some() {
+                self.draw_preview();
+            } else if self.panel_open {
                 self.draw_panel();
             } else {
                 self.draw_menu();
@@ -1828,10 +2199,31 @@ impl App {
         }
     }
 
+    /// Whether the pointer is over the line above the preview.
+    fn on_preview_header(&self) -> bool {
+        let header = self.preview_header.as_ref();
+        header.is_some_and(|h| h.area.contains(self.pointer.x, self.pointer.y))
+    }
+
+    /// Lets the highlight of the preview follow the pointer.
+    fn point_in_preview(&mut self) {
+        let pointer = (!self.on_preview_header()).then_some((self.pointer.x, self.pointer.y));
+        if let Some(preview) = &mut self.preview {
+            preview.point(pointer);
+        }
+    }
+
     fn on_click(&mut self, el: &ActiveEventLoop) {
         if let Some(press) = self.button_at_pointer() {
             self.press_with(el, press);
             self.save_state();
+            return;
+        }
+        let on_header = self.on_preview_header();
+        if let Some(preview) = &mut self.preview {
+            if !on_header {
+                preview.click(self.pointer.x, self.pointer.y);
+            }
             return;
         }
         if self.panel_open {
@@ -1875,8 +2267,29 @@ impl App {
         }
     }
 
-    /// The wheel scrolls the folder list while the pointer is over the panel.
+    /// The wheel scrolls the preview, or the folder list while the pointer is
+    /// over the panel.
     fn on_wheel(&mut self, delta: MouseScrollDelta) {
+        if let Some(preview) = &mut self.preview {
+            // A plain wheel scrolls across too.
+            let along = |x: f64, y: f64| {
+                let across = !self.settings.preview_down && x.abs() > y.abs();
+                if across { -x } else { -y }
+            };
+            match delta {
+                MouseScrollDelta::LineDelta(x, y) => {
+                    let lines = along(f64::from(x), f64::from(y));
+                    preview.scroll_by(
+                        lines
+                            * WHEEL_STEP
+                            * self.gl.as_ref().map_or(1.0, |g| g.window.scale_factor()),
+                        true,
+                    );
+                }
+                MouseScrollDelta::PixelDelta(p) => preview.scroll_by(along(p.x, p.y), false),
+            }
+            return self.point_in_preview();
+        }
         let Some(layout) = self.panel_layout.as_ref().filter(|_| self.panel_open) else {
             return;
         };
@@ -1992,6 +2405,27 @@ fn added_text(n: usize) -> String {
     }
 }
 
+fn photos_text(n: usize) -> String {
+    match n {
+        1 => "1 photo".to_string(),
+        n => format!("{n} photos"),
+    }
+}
+
+/// The name of a moved file, or the number of them.
+fn moved_text(moved: &[Moved]) -> String {
+    match moved {
+        [one] => file_name(&one.from),
+        all => photos_text(all.len()),
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 fn fmt_secs(s: f64) -> String {
     if s.fract() == 0.0 {
         format!("{s:.0}")
@@ -2020,6 +2454,13 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Mpv => self.drain_mpv_events(el),
             UserEvent::Redraw => self.request_redraw(),
             UserEvent::Collage(id, part) => self.show_collage(id, part),
+            UserEvent::Preview(id, part) => {
+                if let (Some(preview), Some(painter)) = (&mut self.preview, &self.painter)
+                    && id == self.previews
+                {
+                    preview.take(part, |tile| painter.upload(tile));
+                }
+            }
             UserEvent::Menu(command) => self.menu_command(command),
             UserEvent::Picked(dialog, result) => {
                 self.picking = false;
@@ -2089,6 +2530,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.reload_library();
         }
         self.update_backdrop();
+        self.update_preview(now);
         if let Some(b) = &mut self.backdrop {
             b.animate(now);
         }
@@ -2102,7 +2544,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.draw_menu();
         }
         if self.cursor_hide_at.is_some_and(|t| t <= now) {
-            if self.moving || self.editing || self.panel_open {
+            if self.moving || self.editing || self.panel_open || self.preview.is_some() {
                 self.cursor_hide_at = None;
             } else {
                 self.set_cursor_visible(false);
@@ -2120,6 +2562,10 @@ impl ApplicationHandler<UserEvent> for App {
             self.cursor_hide_at,
             self.blink.as_ref().map(|b| b.next_at),
             self.backdrop.as_ref().and_then(Backdrop::next_frame),
+            self.preview
+                .as_ref()
+                .filter(|p| p.is_moving(now))
+                .map(|_| now + PREVIEW_FRAME),
             self.script.as_ref().map(|s| s.next_at),
         ]
         .into_iter()
@@ -2133,6 +2579,7 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
         self.save_state();
+        self.end_preview();
         // The render contexts must go while their GL context is still current.
         if let Some(b) = self.backdrop.take() {
             let _ = b.mpv.command("stop", &[]);

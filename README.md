@@ -13,14 +13,17 @@ A small and fast slideshow for photos and videos that also lets you sort them in
   a letter key, the arrow keys or the mouse. The next file comes up and the menu stays open until you close it with
   **Esc**, so you can sort a bunch of files in a row.
 - **Shift+M** lets you edit that menu right in the app, and also export it to a file and import it back.
+- **P** in the folders panel opens a preview of the highlighted folder, with all its photos in a long collage that you can
+  scroll, so you can quickly select duplicates and similar shots and delete them together.
 - **D** sends the file on screen to the Trash.
-- **Cmd+Z** (Ctrl+Z on Linux) undoes moves and deletions, one by one, and **Cmd+Shift+Z** redoes them.
+- **Cmd+Z** (Ctrl+Z on Linux) undoes moves and deletions, one by one (photos deleted together in the preview come
+  back together), and **Cmd+Shift+Z** redoes them.
 - It picks up where you left off: the next start shows the file you quit on, with the same autoplay, shuffle, photo
   time, full screen, info line, photo number and path.
 
 It's built in Rust on [libmpv](https://mpv.io) (it does the decoding and drawing, with hardware video decoding), winit
 and OpenGL. There is no UI toolkit at all, menus and messages are drawn by mpv's on-screen display, and the binary is
-only about 1 MB.
+only about 1.6 MB.
 
 ## Requirements
 
@@ -126,9 +129,32 @@ What you can do in the panel:
 - **S** (or a click on the switch) turns shuffle on and off.
 - **E** (or a click on the switch below shuffle) turns *Exclude move targets* on and off. It starts from
   `exclude_move_targets` in the config, and after that your choice is remembered.
+- **P** opens the preview of the highlighted folder.
 - **Esc** or **O** closes the panel.
 
 Every change applies at once, and when you close the panel, the slideshow continues from the same file if it is still there.
+
+## Preview
+
+**P** (or the **Preview** button) in the folders panel shows all the photos of the highlighted folder as one long
+collage that you can scroll. The photos are about as large as in the collage behind the panel, but they are not random
+here, they go in the same order as in the folder. It's made for cleaning up: similar photos are usually next to each other, so you scroll,
+select the ones you don't need and delete them all at once. If the subfolders of that folder play, their photos are here
+too, and on the two switches at the bottom of the panel you get the photos of all the folders. Videos are not included
+for now, same as in the collage.
+
+- The wheel or the trackpad scrolls, and the highlight follows the pointer.
+- It scrolls horizontally by default. **V** (or the **Scroll Vertically** button) switches to vertical scrolling and **H**
+  switches back, and your choice is remembered.
+- The arrow keys move the highlight to the closest photo on that side, **Page Up** and **Page Down** jump by about a screen, and **Home** and **End** go to
+  the first and the last photo.
+- **Space** (or a click) selects the highlighted photo, and the same again takes it out of the selection.
+- **D** (or **Cmd+Backspace**) moves the selected photos to the Trash. If nothing is selected, it takes the highlighted one.
+- **Cmd+Z** brings back everything that was deleted together, and **Cmd+Shift+Z** deletes it again.
+- **Esc** clears the selection, and if there is none, it goes back to the folders panel. **P** goes back right away.
+
+The path and the size in pixels of the highlighted photo are in the bottom-right corner, so you can see which of two
+duplicates is the better one. The slideshow waits behind the preview, and deleted photos leave it too.
 
 ## Config
 
@@ -173,7 +199,7 @@ disks copy the file first and only then delete the original.
 
 The app **never rewrites your config**. Everything it needs to remember goes to `config.state.toml` next to it: the folder
 list from the panel, the move menu (if you edited it in the app), autoplay, shuffle, photo time, full screen, the info
-line, the photo number and path, and the file on screen. Saved values beat the config, and options given on the command line beat both.
+line, the photo number and path, the scrolling direction of the preview, and the file on screen. Saved values beat the config, and options given on the command line beat both.
 If the last file is gone, the slideshow starts at the file that followed it. `slider -n` ignores the saved session once,
 except for the folder list and the move menu.
 

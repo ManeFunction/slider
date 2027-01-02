@@ -14,7 +14,10 @@ mod library;
 mod measure;
 mod menu;
 mod menubar;
+mod mosaic;
 mod overlay;
+mod painter;
+mod preview;
 mod selftest;
 mod sources;
 mod state;
@@ -242,6 +245,7 @@ fn main() -> ExitCode {
         show_info: saved.show_info.unwrap_or(false),
         show_counter: saved.show_counter.unwrap_or(true),
         show_path: saved.show_path.unwrap_or(false),
+        preview_down: saved.preview_scrolls_down.unwrap_or(false),
         font: cfg.font,
         state_path,
         resume: (saved.last_file, saved.last_index),

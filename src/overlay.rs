@@ -461,6 +461,18 @@ pub fn sources_panel(
     ev.join("\n")
 }
 
+/// The line above the preview.
+pub fn preview_header(
+    header: menu::Rect,
+    hints: &[Placed],
+    size: f64,
+    hover: Option<Press>,
+) -> String {
+    let mut ev = vec![rect(header, PANEL, 0x18)];
+    ev.extend(hints.iter().map(|p| hint(p, size, DIM, hover)));
+    ev.join("\n")
+}
+
 /// Cuts the start of `line` off when it doesn't fit: the end of a path says
 /// more than its start.
 fn cut_start(line: &str, fits: impl Fn(&str) -> bool) -> String {
